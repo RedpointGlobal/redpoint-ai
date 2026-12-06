@@ -95,7 +95,7 @@ describe("every registered tool can reach its endpoints without an injected tena
         _registeredTools: Record<string, { inputSchema?: { shape?: Record<string, unknown> }; _meta?: { endpoints?: string[] } }>;
       }
     )._registeredTools;
-    // A client delivers the tenant as the clientId argument; a tool without
+    // The orchestrator delivers the tenant as the clientId argument; a tool without
     // that parameter never receives it, so it must only call endpoints that need none.
     const noClientId = Object.entries(registered).filter(([, t]) => !t.inputSchema?.shape?.clientId);
     expect(noClientId.length).toBeGreaterThan(0);

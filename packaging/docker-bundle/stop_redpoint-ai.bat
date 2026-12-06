@@ -10,7 +10,7 @@ docker compose down --remove-orphans
 REM Sweep any lingering container of OURS that compose down missed - identified by the compose
 REM project label, or by one of our four exact images for bundles that predate
 REM COMPOSE_PROJECT_NAME (their containers were named after the extraction folder). Same
-REM identity set as start's sweep and the image prune - trailing colons included, so a rep's
+REM identity set as start's sweep and the image prune - trailing colons included, so a user's
 REM "rp-ai-server-experiment:1.0" container is not matched. Deliberately ours-only: stopping
 REM the RedpointAI stack is no reason to touch someone else's container, even one on our ports.
 for /f %%i in ('docker ps -aq --filter "label=com.docker.compose.project=redpointai"') do docker rm -f %%i >nul 2>&1

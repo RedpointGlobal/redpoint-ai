@@ -18,6 +18,7 @@ import { existsSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { spawnSync } from "child_process";
+import { PINNED_MODEL_VERSION } from "../config/model-pin.js";
 
 // Pick the seeded workspaces' default provider by which LLM key is actually
 // present in the environment. Without this, an Anthropic-only contributor
@@ -33,25 +34,24 @@ import { spawnSync } from "child_process";
 //
 // Model ids match what the rest of the codebase uses (docs):
 // claude-sonnet-4-6 for Anthropic, gpt-4o for OpenAI. Azure routes to the
-// gpt-4.1 deployment — a separate, less-contended TPM bucket than the
-// shared gpt-4o deployment on the resource (each Azure deployment id is its
-// own per-minute token bucket). The Anthropic id is the current native string per the
+// gpt-6-luna deployment, running the pinned model (config/model-pin.ts); each
+// Azure deployment id is its own per-minute token bucket. The Anthropic id is the current native string per the
 // installed @ai-sdk/anthropic package literals (a refresh updated the
 // repo-wide pin from the stale claude-sonnet-4-20250514). Verify the id
 // against the installed SDK package, NOT the Vercel ai-gateway namespace
 // (gateway uses dotted `claude-sonnet-4.6`; the native SDK call here
 // needs the hyphenated form).
 export function pickDefaultProvider() {
-  // Model/deployment are env-overridable. Without this, AZURE_OPENAI_DEPLOYMENT_ID
-  // ships in .env, in the bundle .env and in docker-compose yet nothing reads it
-  // at runtime — an operator repoints it, restarts, and nothing changes because
-  // the model lives in the workspace row. With the settings UI gone the
-  // environment is the ONLY way to choose a model, so it has to be wired.
-  const azureDeployment = process.env.AZURE_OPENAI_DEPLOYMENT_ID || "gpt-4.1";
+  // The Azure DEPLOYMENT comes from the environment (AZURE_OPENAI_DEPLOYMENT_ID — a
+  // deployment fact, read at every boot since the seed rewrites the workspace row);
+  // the Azure MODEL is code, PINNED_MODEL_VERSION (../config/model-pin.ts): the
+  // version this build was evaluated on, which the deployment must run (the boot
+  // model check). The other providers keep their env-overridable model ids.
+  const azureDeployment = process.env.AZURE_OPENAI_DEPLOYMENT_ID || "gpt-6-luna";
   if (process.env.AZURE_OPENAI_API_KEY) {
     return {
       type: "azure-openai",
-      model: process.env.AZURE_OPENAI_MODEL || azureDeployment,
+      model: PINNED_MODEL_VERSION,
       azureDeployment,
     };
   }
@@ -66,16 +66,16 @@ export function pickDefaultProvider() {
   }
   return {
     type: "azure-openai",
-    model: process.env.AZURE_OPENAI_MODEL || azureDeployment,
+    model: PINNED_MODEL_VERSION,
     azureDeployment,
   };
 }
 
 const DEFAULT_PROVIDER = pickDefaultProvider();
 
-// MCP URL defaults to localhost (works for `bun run dev` where everything
-// shares the host's loopback). docker-compose overrides via SEED_RPI_MCP_URL
-// to point at the mcp-rpi service name on the compose network.
+// MCP URL defaults to localhost: under `bun run dev` everything shares the host's
+// loopback, and in both composes the server and the MCP servers share one network
+// namespace. SEED_RPI_MCP_URL overrides it.
 const DEFAULT_MCP_URL = process.env.SEED_RPI_MCP_URL || "http://localhost:3002/mcp";
 
 const RPI_SYSTEM_PROMPT = `You are RedpointAI, the official AI assistant for Redpoint Interaction (RPI) by Redpoint Global.
@@ -97,7 +97,7 @@ You have deep domain expertise in RPI. Answer all questions authoritatively usin
 // Landing-page card copy. One sentence of identity, then what's loaded, then
 // where the MCP server lives — same shape for every product workspace.
 const RPI_WORKSPACE_DESCRIPTION =
-  "AI Agent for Redpoint Interaction. RPI foundation + domain knowledge experts are loaded. The local RPI MCP server is available on port :3002";
+  "AI Agent for Redpoint Interaction. RPI foundation + domain knowledge experts are loaded.";
 
 const DEFAULT_WORKSPACES = [
   {
@@ -171,8 +171,8 @@ const DEFAULT_WORKSPACES = [
 ];
 
 // ---------------------------------------------------------------------------
-// Data Readiness Hub workspace — seeded UNCONDITIONALLY, so both product cards
-// always render. It is upserted by name (idempotent — see ensureDrhWorkspace)
+// Data Readiness Hub workspace — seeded UNCONDITIONALLY (its card shows while
+// DRH_API_URL is set: routes/workspaces.ts). It is upserted by name (idempotent — see ensureDrhWorkspace)
 // so it appears even on an already-seeded DB, and wires the DRH MCP server
 // (:3003) + the DRH skills over its 93-tool surface.
 //
@@ -195,7 +195,7 @@ The Data Readiness Hub is where a deployment assesses whether its data is fit to
 const DRH_WORKSPACE = {
   name: WORKSPACE_NAMES.drh,
   description:
-    "AI Agent for Data Readiness Hub. DRH foundation + domain knowledge experts are loaded. The local DRH MCP server is available on port :3003",
+    "AI Agent for Data Readiness Hub. DRH foundation + domain knowledge experts are loaded.",
   config: {
     provider: DEFAULT_PROVIDER,
     // Product short code — shown as a badge beside the product name on the card.
@@ -557,8 +557,8 @@ async function enforceRpiWorkspaceConfig(): Promise<void> {
  * Upsert the Data Readiness Hub workspace. Idempotent: inserts once (by name),
  * refreshes config if it already exists.
  *
- * Seeded UNCONDITIONALLY — both product cards always render, whether or not DRH
- * is configured. It previously no-op'd unless DRH_API_URL was set, which paired
+ * Seeded UNCONDITIONALLY, whether or not DRH is configured (the workspace list hides
+ * its card while DRH_API_URL is unset: routes/workspaces.ts, read path only). It previously no-op'd unless DRH_API_URL was set, which paired
  * with the reaper to make a missing variable destructive (see
  * enforceCanonicalWorkspaces). An unconfigured DRH now yields a workspace whose
  * MCP server simply isn't reachable, which is a display concern rather than a

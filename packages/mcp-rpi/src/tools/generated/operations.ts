@@ -12,6 +12,30 @@ export function registerOperationsGeneratedTools(server: McpServer, rpiClient: R
   const registerTool = createToolRegistrar(server, "operations");
   void rpiClient;
   registerTool(
+    "get_audience_snapshot_workflows_status",
+    {
+      _meta: { endpoints: ["/client/operations/snapshots/status"] },
+      title: "Get Audience Snapshot Workflows Status",
+      description: "Get the status of the client's audience-snapshot workflows — whether snapshot refresh runs are pending/running/complete. About the snapshot RUNS; the snapshots themselves are get_audience_snapshot / list_audience_snapshots (configuration domain). Read-only.",
+      inputSchema: {
+      clientId: clientIdSchema,
+      verbose: verboseSchema,
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    async ({ clientId, verbose }, extra) => {
+      const userToken = extra.authInfo?.token;
+      try {
+        let path = "/client/operations/snapshots/status";
+        const query: Record<string, string> = {};
+        const result = await rpiClient.get(userToken, path, query, { clientId, verbose, baseUrl: targetUrlOf(extra) });
+        return jsonContent(result);
+      } catch (error) {
+        return errorContent("Error in get_audience_snapshot_workflows_status", error);
+      }
+    },
+  );
+  registerTool(
     "get_system_health_monitoring_overview",
     {
       _meta: { endpoints: ["/client/operations/system-health/health-monitoring-overview"] },
@@ -36,30 +60,6 @@ export function registerOperationsGeneratedTools(server: McpServer, rpiClient: R
         return jsonContent(result);
       } catch (error) {
         return errorContent("Error in get_system_health_monitoring_overview", error);
-      }
-    },
-  );
-  registerTool(
-    "get_audience_snapshot_workflows_status",
-    {
-      _meta: { endpoints: ["/client/operations/snapshots/status"] },
-      title: "Get Audience Snapshot Workflows Status",
-      description: "Get the status of the client's audience-snapshot workflows — whether snapshot refresh runs are pending/running/complete. About the snapshot RUNS; the snapshots themselves are get_audience_snapshot / list_audience_snapshots (configuration domain). Read-only.",
-      inputSchema: {
-      clientId: clientIdSchema,
-      verbose: verboseSchema,
-      },
-      annotations: READ_ONLY_ANNOTATIONS,
-    },
-    async ({ clientId, verbose }, extra) => {
-      const userToken = extra.authInfo?.token;
-      try {
-        let path = "/client/operations/snapshots/status";
-        const query: Record<string, string> = {};
-        const result = await rpiClient.get(userToken, path, query, { clientId, verbose, baseUrl: targetUrlOf(extra) });
-        return jsonContent(result);
-      } catch (error) {
-        return errorContent("Error in get_audience_snapshot_workflows_status", error);
       }
     },
   );

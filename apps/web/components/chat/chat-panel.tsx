@@ -6,6 +6,7 @@ import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
   DevToolsProviderApi,
+  ErrorPrimitive,
   MessagePartPrimitive,
   MessagePrimitive,
   ThreadPrimitive,
@@ -242,6 +243,14 @@ function AssistantMessage() {
             tools: { Fallback: ToolFallback },
           }}
         />
+        {/* A failed request (an HTTP error from the chat route, a dropped connection) ends
+            the message with an error: say so, instead of leaving an empty bubble. */}
+        <MessagePrimitive.Error>
+          <ErrorPrimitive.Root role="alert" className="text-sm text-destructive">
+            <span className="font-medium">No answer: the request failed.</span>{" "}
+            <ErrorPrimitive.Message className="line-clamp-3 break-words" /> Send it again.
+          </ErrorPrimitive.Root>
+        </MessagePrimitive.Error>
       </div>
     </MessagePrimitive.Root>
   );

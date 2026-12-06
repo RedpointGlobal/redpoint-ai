@@ -24,7 +24,7 @@ apps/server    — Bun + Hono API server (agent engine, REST API)
 apps/web       — Next.js frontend (workspace picker, chat UI)
 packages/shared — Shared schemas, types, and utilities
 packages/skills — Skill runtime (loader, registry, router)
-packages/mcp-rpi — RPI MCP server (197 tools: 44 hand-written across 8 domains + 153 generated reads)
+packages/mcp-rpi — RPI MCP server (198 tools: 45 hand-written across 8 domains + 153 generated reads)
 packages/mcp-drh — DRH MCP server (57 tools across 11 groups; 93 registered, the 36 writes gated)
 skills/        — Skill definitions (SKILL.md files)
 ```

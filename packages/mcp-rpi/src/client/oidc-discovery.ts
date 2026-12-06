@@ -4,7 +4,11 @@
  * Auto-detects OIDC configuration from RPI's login settings at startup.
  * When an OpenID provider is configured, creates a JWKS verifier for
  * fast local token validation without hitting RPI on every request.
-
+ *
+ * MIRROR of apps/server/src/auth/oidc-discovery.ts, the orchestrator's copy on the orchestrator line — keep in sync
+ * (its sync test reads this file at the pinned commit).
+ * mcp-rpi is a standalone compiled binary with no @redpoint-ai/shared dependency, so
+ * the app server keeps its own copy; only this comment line differs between the two.
  */
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type { JWTPayload } from "jose";

@@ -35,7 +35,7 @@
  */
 
 import { mkdirSync, writeFileSync, existsSync, readFileSync, chmodSync } from "fs";
-import { parseScopedEnv, renderBinaryTemplate } from "../../../scripts/env-scopes";
+import { binaryVars, renderBinaryTemplate } from "../../../scripts/env-scopes";
 
 /** Normalize to CRLF for Windows batch files. Collapses \r?\n first, so re-running cannot
  *  double-convert an already-CRLF string. */
@@ -62,7 +62,6 @@ cd /d "%~dp0"
 title DRH MCP Server
 echo ========================================
 echo  DRH MCP Server
-echo  Port: 3002
 echo  Press Ctrl+C to stop.
 echo ========================================
 echo.
@@ -76,7 +75,7 @@ if not exist "rp-drh-mcp-windows.exe" (
 
 if not exist ".env" (
     echo WARNING: no .env found in this folder.
-    echo Copy .env.example to .env and fill in your RPI_* values,
+    echo Copy .env.example to .env and fill in your DRH_* values,
     echo then run this .bat again.
     echo.
     goto END
@@ -102,7 +101,6 @@ cd "$(dirname "$0")" || exit 1
 cat <<'BANNER'
 ========================================
  DRH MCP Server
- Port: 3002
  Press Ctrl+C to stop.
 ========================================
 BANNER
@@ -119,7 +117,7 @@ fi
 
 if [ ! -f ".env" ]; then
     echo "WARNING: no .env found in this folder."
-    echo "Copy .env.example to .env and fill in your RPI_* values,"
+    echo "Copy .env.example to .env and fill in your DRH_* values,"
     echo "then run this launcher again."
     echo
     read -n 1 -s -r -p "Press any key to close..."
@@ -147,9 +145,10 @@ function readmeFor(displayName: string, launcher: string, binaryName: string, ga
   return `DRH MCP Server — ${displayName}
 ${"=".repeat(displayName.length + 22)}
 
-This folder contains a compiled MCP server that wraps the RPI Integration
-API as standard Model Context Protocol tools. Any MCP client (Claude
-Desktop, Cursor, a custom agent, etc.) can connect to it over HTTP.
+This folder contains a compiled MCP server that wraps the Data Readiness
+Hub OP-ServicesAPI as standard Model Context Protocol tools. Any MCP
+client (Claude Desktop, Cursor, a custom agent, etc.) can connect to it
+over HTTP.
 
 No Node.js, Bun, or monorepo required — the binary is self-contained.
 
@@ -160,13 +159,12 @@ Quick start
 1. Copy \`.env.example\` to \`.env\` in this same folder.
 
 2. Open the new \`.env\` in a text editor and fill in the required
-   \`RPI_*\` values:
+   \`DRH_*\` values:
 
-     - RPI_INTEGRATION_API_URL
-     - RPI_OAUTH_CLIENT_ID
-     - RPI_OAUTH_CLIENT_SECRET
-     - RPI_DEFAULT_CLIENT_ID
-     - (optional) RPI_PROXY_USER / RPI_PROXY_PASS
+     - DRH_API_URL
+     - DRH_DEFAULT_CLIENT_ID
+     - DRH_DEFAULT_DATABASE_ID
+     - DRH_PROXY_USER / DRH_PROXY_PASS
 
 3. Launch the server:
 
@@ -180,18 +178,18 @@ ${
 `
     : ""
 }4. Verify the server is running by opening
-   http://localhost:3002/health in a browser, or via curl:
+   http://localhost:3003/health in a browser, or via curl:
 
-     curl http://localhost:3002/health
+     curl http://localhost:3003/health
 
    A healthy server returns:
-     {"status":"ok","server":"rpi-mcp-server","transport":"http"}
+     {"status":"ok","server":"drh-mcp-server", ...}
 
 
 Connecting an MCP client
 ------------------------
 
-Point your MCP client at \`http://localhost:3002/mcp\`. No auth header
+Point your MCP client at \`http://localhost:3003/mcp\`. No auth header
 required when \`AUTH_REQUIRED=false\` (the default in \`.env.example\`).
 
 
@@ -204,27 +202,22 @@ Press Ctrl+C in the server's console window.
 Troubleshooting
 ---------------
 
-- "RPI_INTEGRATION_API_URL is required" — your \`.env\` is missing or the
-  file isn't in the same folder as the binary.
+- "DEGRADED MODE — DRH configuration missing: ..." — the named values are
+  missing from \`.env\`. Fill them in and relaunch.
 
-- "Address already in use" on port 3002 — another process is using that
-  port. Set \`RPI_MCP_HTTP_PORT\` in \`.env\` to pick a different one.
+- "Address already in use" on port 3003 — another process is using that
+  port. Set \`DRH_MCP_HTTP_PORT\` in \`.env\` to pick a different one.
 
-- 401 from RPI on tool calls — double-check your \`RPI_OAUTH_CLIENT_ID\`,
-  \`RPI_OAUTH_CLIENT_SECRET\`, and proxy user credentials against your RPI
+- 401 from DRH on tool calls — double-check your \`DRH_PROXY_USER\`,
+  \`DRH_PROXY_PASS\`, and \`DRH_DEFAULT_CLIENT_ID\` against your DRH
   instance.
 
 - The window flashes and closes — run from a terminal instead of
   double-clicking the raw binary, so you can read the error. The
   launcher script handles this for you.
 
-- (macOS) "rp-drh-mcp-... cannot be opened because it is from an
-  unidentified developer" — right-click the launcher → Open → Open.
-  This is one-time; macOS remembers your choice.
-
-- Binary identification: this folder ships \`${binaryName}\`. If you have
-  a different platform's binary, download the matching zip from the
-  releases page.
+- Binary identification: this folder ships \`${binaryName}\`. Another
+  platform needs that platform's zip.
 `;
 }
 
@@ -249,11 +242,11 @@ const quickStartContent = `RedpointAI — MCP Server Quick Start
 Two standalone MCP servers ship separately. Take one or both — they use
 different ports, so they can run at the same time.
 
-  Redpoint Interaction (RPI)   47 tools   localhost:3002
-  Data Readiness Hub  (DRH)    93 tools   localhost:3003
+  Redpoint Interaction (RPI)  198 tools   localhost:3002
+  Data Readiness Hub  (DRH)    57 tools   localhost:3003
 
 
-(1) Download the zip for your OS:
+(1) Get the zip for your OS:
 
     Windows x64    _rp-rpi_mcp-server_windows-x64_<version>.zip
                    _rp-drh_mcp-server_windows-x64_<version>.zip
@@ -283,7 +276,7 @@ different ports, so they can run at the same time.
 
     RPI    RPI_INTEGRATION_API_URL, RPI_OAUTH_CLIENT_ID,
            RPI_OAUTH_CLIENT_SECRET, RPI_DEFAULT_CLIENT_ID
-    DRH    DRH_API_URL, DRH_DEFAULT_CLIENT_ID,
+    DRH    DRH_API_URL, DRH_DEFAULT_CLIENT_ID, DRH_DEFAULT_DATABASE_ID,
            DRH_PROXY_USER, DRH_PROXY_PASS
 
     (The bundle ships keys only — no secrets — so this step is required.)
@@ -342,7 +335,7 @@ fill in the values for your environment, then restart the launcher:
 
     RPI    RPI_INTEGRATION_API_URL, RPI_OAUTH_CLIENT_ID,
            RPI_OAUTH_CLIENT_SECRET, RPI_DEFAULT_CLIENT_ID
-    DRH    DRH_API_URL, DRH_DEFAULT_CLIENT_ID,
+    DRH    DRH_API_URL, DRH_DEFAULT_CLIENT_ID, DRH_DEFAULT_DATABASE_ID,
            DRH_PROXY_USER, DRH_PROXY_PASS
 
 Once you fill in .env it holds real credentials — treat the folder as
@@ -354,7 +347,7 @@ sensitive and do not repost it.
 // carries ONLY mcp-drh's scoped keys (AUTH_REQUIRED + DRH_*), secrets EMPTY:
 // nothing secret ships in the zip (decision B). The rep copies it to .env.
 const envExampleContent = renderBinaryTemplate(
-  parseScopedEnv(readFileSync(join(repoRoot, ".env.example"), "utf8")).vars,
+  binaryVars(),
   "mcp-drh",
   "DRH MCP Server",
 );

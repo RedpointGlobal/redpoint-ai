@@ -9,6 +9,8 @@
  * < the listener's 255 s), so a polling tool still reports its own clean timeout.
  * A caller's own AbortSignal still aborts the request; only the timeout's abort is
  * reported as "timed out".
+ *
+ * Intentional copy of mcp-rpi's upstream-limits.ts (the two binaries share no code).
  */
 export const UPSTREAM_TIMEOUT_MS = 60_000;
 export const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;

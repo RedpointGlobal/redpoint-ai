@@ -34,6 +34,7 @@ import {
 } from "recharts";
 import { makeAssistantToolUI } from "@assistant-ui/react";
 import { AgentToolSkeleton } from "@/components/chat/agent-tool-skeleton";
+import { isRejectedRender } from "@/lib/render-result";
 import { useRef, useState } from "react";
 import { Maximize2Icon, DownloadIcon } from "lucide-react";
 import { chartLayout, isChartSpec, type ChartSpec } from "@/lib/chart-spec";
@@ -386,6 +387,8 @@ export const RenderChartToolUI = makeAssistantToolUI<ChartSpec, unknown>({
   // Gate on the tool-call status: while args are still STREAMING (not "complete")
   // show a skeleton, not the malformed fallback — the guard only means "bad spec"
   // once the args are fully in.
-  render: ({ args, status }) =>
-    status?.type === "complete" ? <AgentChart spec={args} /> : <AgentToolSkeleton label="Building chart…" />,
+  // A call the server REJECTED (its result: "Chart spec rejected — …") renders nothing:
+  // the model fixes the spec and calls again.
+  render: ({ args, status, result }) =>
+    status?.type !== "complete" ? <AgentToolSkeleton label="Building chart…" /> : isRejectedRender(result) ? null : <AgentChart spec={args} />,
 });

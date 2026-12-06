@@ -116,18 +116,23 @@ function realmClaimsOf(token: string, realmIssuer: string): Record<string, unkno
  * The RPI half of the two-step verification. RPI validates the token
  * (validate-token-status → the caller's stable user id, via apps/server's
  * validateRpiToken) — the identity is always that RPI-returned id. The username:
- *   - a realm-issued token: its own preferred_username, and its sub MUST equal the
- *     id RPI validated (RPI authenticated this exact token; the binding ties its
- *     claims to RPI's answer). RPI's user-profile does not serve these tokens.
+ *   - a realm-issued token: its own preferred_username, read only when the token is
+ *     REALM-SIGNED (`isRealmSigned`: signature, issuer and expiry checked locally —
+ *     not the audience, which is why the primary check refused it: the realm's other
+ *     clients, e.g. the SSO login's `rpi`, mint aud "account"). Its sub is NOT compared
+ *     with RPI's id: the realm's user id and RPI's user id are different ids for the
+ *     same user. RPI's user-profile does not serve these tokens.
  *   - any other (native RPI) token: the caller's user-profile, which must name the
  *     SAME user id.
- * Anything else (rejected token, RPI unreachable, no username, id mismatch) → null.
+ * Anything else (rejected token, RPI unreachable, unsigned realm payload, no
+ * username, id mismatch) → null.
  */
 export function rpiUserIdentitySource(
   rpiBaseUrl: string,
   realmIssuer: string,
   validateRpiToken: ValidateRpiToken,
   fetchImpl: typeof fetch = fetch,
+  isRealmSigned: (token: string) => Promise<boolean> = async () => false,
 ): RpiIdentitySource {
   return {
     async resolve(token: string): Promise<UserIdentity | null> {
@@ -135,9 +140,9 @@ export function rpiUserIdentitySource(
       if (!stableId) return null;
       const realmClaims = realmClaimsOf(token, realmIssuer);
       if (realmClaims) {
-        const sub = typeof realmClaims.sub === "string" ? realmClaims.sub.trim().toLowerCase() : "";
         const username = typeof realmClaims.preferred_username === "string" ? realmClaims.preferred_username.trim() : "";
-        return sub === stableId && username ? { sub: stableId, username } : null;
+        if (!username || !(await isRealmSigned(token))) return null;
+        return { sub: stableId, username };
       }
       try {
         const res = await fetchImpl(`${rpiBaseUrl}/api/v2/authentication/user-profile`, {
@@ -178,11 +183,19 @@ export async function prepareA2AAuth(
   const config = await discover(rpiLoginSettingsSource(resolved.rpiBaseUrl));
   if (!config) return { error: "A2A_AUTH_MODE=oidc but OIDC discovery found no OpenID provider" };
   const validateRpiToken = deps.validateRpiToken ?? (await import("../middleware/auth.js")).validateRpiToken;
+  const verifier = createVerifier(config);
   return {
     auth: {
       mode: "oidc",
-      verifier: createVerifier(config),
-      rpiIdentity: rpiUserIdentitySource(resolved.rpiBaseUrl, config.issuer, validateRpiToken),
+      verifier,
+      rpiIdentity: rpiUserIdentitySource(
+        resolved.rpiBaseUrl,
+        config.issuer,
+        validateRpiToken,
+        fetch,
+        // A realm token's claims are read only when the realm signed it (any audience).
+        async (token) => (await verifier.verifyToken(token, { skipAudience: true })).valid,
+      ),
       proxyUser: env.RPI_PROXY_USER?.trim() || undefined,
     },
   };

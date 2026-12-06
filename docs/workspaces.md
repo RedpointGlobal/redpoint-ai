@@ -10,9 +10,7 @@ A workspace is an isolated agent environment with its own model configuration, s
   "description": "Full-service marketing ops agent",
   "provider": {
     "type": "anthropic",
-    "model": "claude-sonnet-4-6",
-    "apiKey": "${ANTHROPIC_API_KEY}",
-    "baseUrl": "https://custom-endpoint.example.com"
+    "model": "claude-sonnet-4-6"
   },
   "agent": {
     "systemPrompt": "You are a marketing operations specialist...",
@@ -41,8 +39,7 @@ A workspace is an isolated agent environment with its own model configuration, s
 |-------|------|-------------|
 | `type` | `"openai" \| "anthropic" \| "google" \| "ollama" \| "azure-openai"` | LLM provider |
 | `model` | `string` | Model identifier (e.g., `claude-sonnet-4-6`, `gpt-4o`) |
-| `apiKey` | `string?` | Reference to an env var holding the key, e.g. `${ANTHROPIC_API_KEY}`. Literal secrets are rejected — keys live in `.env` (OSS) or the key vault (hosted), never in the workspace row. |
-| `baseUrl` | `string?` | Custom endpoint URL |
+| `apiKey` | `string?` | OpenAI and Azure OpenAI only: reference to an env var holding the key, e.g. `${OPENAI_API_KEY}`. Literal secrets are rejected — keys live in `.env` (OSS) or the key vault (hosted), never in the workspace row. |
 | `azureDeployment` | `string?` | Azure OpenAI deployment name |
 
 ### `agent` (optional)
@@ -61,7 +58,7 @@ Array of MCP server connections. Each entry:
 | `name` | `string` | Connection identifier |
 | `transport` | `"http" \| "stdio"` | Transport type |
 | `url` | `string?` | HTTP endpoint (for `http` transport) |
-| `command` | `string?` | Executable path (for `stdio` transport) |
+| `command` | `string?` | `node`, `bun`, `npx`, `bunx`, `python`, `python3`, `uvx` or `docker` (for `stdio` transport) |
 | `args` | `string[]?` | Command arguments (for `stdio` transport) |
 | `env` | `Record<string, string>?` | Environment variables |
 | `allowedTools` | `string[]?` | Restrict to specific tools |
@@ -76,7 +73,7 @@ Array of starter prompt strings displayed in the chat UI to help users get start
 
 ## API
 
-All endpoints are under `/api/v1/workspaces`.
+All endpoints are under `/api/v1/workspaces`. Create, update and delete are dev mode only (`AUTH_REQUIRED=false`); with auth on they answer `403`. The seed rewrites the seeded workspaces and removes any other on every boot.
 
 ### List workspaces
 
@@ -111,8 +108,10 @@ Body is validated against `WorkspaceCreateSchema`. Returns 201 with the created 
 PUT /api/v1/workspaces/:id
 Content-Type: application/json
 
-{ ...updated fields... }
+{ ...full workspace config... }
 ```
+
+Same body as create (validated against `WorkspaceCreateSchema`, so `name` and `provider` are required).
 
 ### Delete workspace
 

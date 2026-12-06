@@ -8,7 +8,9 @@
  * arguments are NAMES only (never values); the tenant is the call's clientId,
  * when set. Outcomes: "ok" and "error" (an isError result or a thrown error).
  *
- * The wiring: installToolAudit() wraps each registered tool's handler
+ * The semantics (principal, the native-account fallback, argument NAMES only) are
+ * an intentional copy of mcp-rpi's tool-audit.ts (the two binaries share no code).
+ * The wiring is DRH's own: installToolAudit() wraps each registered tool's handler
  * through the SDK's public `update({ callback })`, outermost, so it sees every call
  * that reaches a handler (calls rejected by the SDK's own argument validation never
  * reach a handler and are not logged). Credit: the wrapping approach follows the

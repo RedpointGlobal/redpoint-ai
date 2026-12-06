@@ -220,3 +220,81 @@ describe("set_active_tenant tool — server-side RBAC gate", () => {
     expect(msg.toLowerCase()).toContain("no conversation id");
   });
 });
+
+describe("listCallerTenants — the caller's tenants for set_active_tenant", () => {
+  const toolAnswering = (result: unknown) => async () => ({
+    rpi__get_user_client_list: { execute: async () => (typeof result === "function" ? (result as () => unknown)() : result) },
+  }) as never;
+  const text = (body: unknown) => ({ content: [{ type: "text", text: JSON.stringify(body) }] });
+
+  it("no caller token → the RPI MCP server's get_user_client_list (clients with an id and a name)", async () => {
+    const { listCallerTenants } = await import("../mcp/tenant.js");
+    expect(
+      await listCallerTenants(undefined, undefined, toolAnswering(text({ clients: [{ id: "t1", name: "One" }, { id: null, name: "x" }, { id: "t2", name: "Two" }] }))),
+    ).toEqual([{ id: "t1", name: "One" }, { id: "t2", name: "Two" }]);
+  });
+
+  it("no caller token and the list fails (isError, throw, no such tool, hang) → [] (the switch refuses)", async () => {
+    const { listCallerTenants } = await import("../mcp/tenant.js");
+    expect(await listCallerTenants(undefined, undefined, toolAnswering({ content: [{ type: "text", text: "Error: 401" }], isError: true }))).toEqual([]);
+    expect(await listCallerTenants(undefined, undefined, toolAnswering(() => { throw new Error("down"); }))).toEqual([]);
+    expect(await listCallerTenants(undefined, undefined, async () => ({}))).toEqual([]);
+    expect(await listCallerTenants(undefined, undefined, toolAnswering(() => new Promise(() => {})), 50)).toEqual([]);
+  });
+
+  it("a caller token → RPI's user-client-list AS the caller, not the MCP server", async () => {
+    const { listCallerTenants } = await import("../mcp/tenant.js");
+    const realFetch = globalThis.fetch;
+    const seen: Array<string | null> = [];
+    globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+      seen.push(new Headers(init?.headers).get("authorization"));
+      return Response.json({ clients: [{ id: "t9", name: "Nine" }] });
+    }) as typeof fetch;
+    try {
+      const mcpUsed: string[] = [];
+      const tools = async () => { mcpUsed.push("mcp"); return {}; };
+      expect(await listCallerTenants("user-token", "https://rpi.example.test", tools as never)).toEqual([{ id: "t9", name: "Nine" }]);
+      expect(seen).toEqual(["Bearer user-token"]);
+      expect(mcpUsed).toEqual([]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("set_active_tenant over that list: another accessible tenant switches; an unknown one doesn't", async () => {
+    const { listCallerTenants } = await import("../mcp/tenant.js");
+    const tools = toolAnswering(text({ clients: [{ id: "a1", name: "Tenant A" }, { id: "b2", name: "Tenant B" }] }));
+    const switched: string[] = [];
+    const tool = createTenantSwitchTool({
+      conversationId: "conv-f4",
+      userId: "native:svc",
+      workspaceId: WS,
+      listClients: () => listCallerTenants(undefined, undefined, tools),
+      onSwitch: (id: string) => switched.push(id),
+    });
+    expect(await callTool(tool, "Tenant B")).toStartWith("Switched this conversation's active tenant to Tenant B.");
+    expect(switched).toEqual(["b2"]);
+    expect(await callTool(tool, "Tenant Z")).toContain("isn't one of the tenants you can access");
+    expect(switched).toEqual(["b2"]);
+  });
+});
+
+describe("the active tenant, told to the router", () => {
+  it("activeTenantPreamble names it, says every call is scoped to it, and stays one line", async () => {
+    const { activeTenantPreamble } = await import("../mcp/tenant.js");
+    const line = activeTenantPreamble({ id: "x", name: "  Tenant\n Alpha " });
+    expect(line).toStartWith("Active RPI tenant: Tenant Alpha.");
+    expect(line).toContain("already scoped to it");
+    expect(line).toContain("call the operation with no clientId");
+    expect(line).not.toContain("\n");
+  });
+
+  it("the chat route adds it right after the date, and set_active_tenant lists the caller's tenants with the MCP fallback", async () => {
+    const { readFileSync } = await import("fs");
+    const { join } = await import("path");
+    const chat = readFileSync(join(import.meta.dir, "..", "routes", "chat.ts"), "utf8");
+    expect(chat).toContain("const tenantLine = activeClient ? `${activeTenantPreamble(activeClient)}\\n\\n` : \"\";");
+    expect(chat).toContain("systemPrompt = `${currentDatePreamble()}\\n\\n${tenantLine}${systemPrompt}`;");
+    expect(chat).toContain("listClients: () => listCallerTenants(userRpiToken, userRpiUrl, async () => mcpTools),");
+  });
+});

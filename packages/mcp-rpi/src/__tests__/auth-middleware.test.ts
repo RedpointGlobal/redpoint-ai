@@ -327,3 +327,111 @@ describe("auth middleware", () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// The server's own Entra app (On-Behalf-Of): only a token for this app is accepted, and
+// the request carries the EXCHANGED token — never the inbound one.
+// ---------------------------------------------------------------------------
+
+describe("Entra (the server's own app): local validation + On-Behalf-Of", () => {
+  const SCOPES = ["https://mcp.example.test/mcp/MCP.Access", "offline_access"];
+  const INBOUND = jwtWithIssuer("https://login.microsoftonline.com/t/v2.0", "user-sub");
+  type Obo = import("../entra-obo.js").OboResult;
+  const entraApp = (opts: { valid?: boolean; obo?: Obo; cached?: boolean; budgets?: { admit: () => { ok: true; settle: (r: string) => void } | { ok: false; retryAfterSec: number }; failed: () => void } }) => {
+    const authService = createMockAuthService(true);
+    const seen = { validated: [] as string[], exchanged: [] as string[] };
+    const entra = {
+      validate: mock(async (t: string) => (seen.validated.push(t), opts.valid === false ? { ok: false as const, reason: "aud" } : { ok: true as const, claims: { oid: "user-oid-1", sub: "user-sub" } })),
+      obo: {
+        exchange: mock(async (t: string) => (seen.exchanged.push(t), opts.obo ?? ({ kind: "ok", token: "OBO-TOKEN" } as Obo))),
+        cached: () => opts.cached === true,
+        size: () => 0,
+      },
+      consentMissing: "Admin consent is missing: the MCP server's app registration (08e0735c-…) needs the delegated permission api://x/Interaction.Clients (RPI's Interaction API), granted with admin consent.",
+    };
+    const app = new Hono();
+    // The scopes per request, as the server derives them (this server's /mcp URL).
+    app.use("/mcp", createRpiAuthMiddleware(authService, true, null, true, (opts.budgets ?? null) as never, (req) => (new URL(req.url).host ? SCOPES : []), entra));
+    app.all("/mcp", (c) => c.json({ ok: true, authInfo: c.get("authInfo"), callerKey: c.get("callerKey") }));
+    return { app, authService, entra, seen };
+  };
+  const raw = (app: Hono, token?: string) =>
+    app.request("/mcp", { method: "POST", headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
+
+  it("valid for this app → authInfo carries the OBO token (NEVER the inbound), owner = the caller's token, RPI never asked", async () => {
+    const { app, authService, seen } = entraApp({});
+    const { status, body } = await request(app, INBOUND);
+    expect(status).toBe(200);
+    expect(body.authInfo.token).toBe("OBO-TOKEN");
+    expect(body.authInfo.token).not.toBe(INBOUND);
+    expect(JSON.stringify(body.authInfo)).not.toContain(INBOUND);
+    const { ownerOf } = await import("../session-store.js");
+    expect(body.authInfo).toMatchObject({ clientId: "user-oid-1", scopes: ["MCP.Access"], owner: ownerOf(INBOUND) });
+    expect(body.callerKey).toBe("sub:https://login.microsoftonline.com/t/v2.0#user-sub");
+    expect(seen).toEqual({ validated: [INBOUND], exchanged: [INBOUND] });
+    expect(authService.checkToken).not.toHaveBeenCalled();
+  });
+  it("not valid for this app (e.g. an RPI-audience token) → 401 + the challenge; no exchange, RPI never asked", async () => {
+    const { app, authService, seen } = entraApp({ valid: false });
+    const res = await raw(app, INBOUND);
+    expect(res.status).toBe(401);
+    expect(res.headers.get("WWW-Authenticate")).toContain('scope="https://mcp.example.test/mcp/MCP.Access offline_access"');
+    expect(seen.exchanged).toEqual([]);
+    expect(authService.checkToken).not.toHaveBeenCalled();
+  });
+  it("no token → 401 + the challenge", async () => {
+    const res = await raw(entraApp({}).app);
+    expect(res.status).toBe(401);
+    expect(res.headers.get("WWW-Authenticate")).toContain("resource_metadata=");
+  });
+  const FAILS: Array<[Obo, number, string | null, unknown]> = [
+    [{ kind: "reauth", detail: "Entra 400 invalid_grant [500133]" }, 401, "scope=", { error: "Invalid or expired token" }],
+    [{ kind: "claims", detail: "Entra 400 invalid_grant [50076]" }, 401, 'error="insufficient_claims"', { error: "Your organization requires you to sign in again (Conditional Access / MFA)." }],
+    [{ kind: "consent", detail: "Entra 400 invalid_grant [65001]" }, 403, null, { error: "Admin consent is missing: the MCP server's app registration (08e0735c-…) needs the delegated permission api://x/Interaction.Clients (RPI's Interaction API), granted with admin consent." }],
+    [{ kind: "unavailable", detail: "Entra token endpoint 503" }, 503, null, { error: "entra-unavailable" }],
+    [{ kind: "misconfigured", detail: "Entra 401 invalid_client [7000215]" }, 500, null, { error: "server-misconfigured" }],
+  ];
+  for (const [obo, status, challenge, body] of FAILS) {
+    it(`OBO ${obo.kind} → ${status}${challenge ? ` + ${challenge}` : ""}; the body names no token`, async () => {
+      const warn = console.warn;
+      const err = console.error;
+      const logs: string[] = [];
+      console.warn = (...a: unknown[]) => void logs.push(a.join(" "));
+      console.error = (...a: unknown[]) => void logs.push(a.join(" "));
+      try {
+        const res = await raw(entraApp({ obo }).app, INBOUND);
+        expect(res.status).toBe(status);
+        if (challenge) expect(res.headers.get("WWW-Authenticate")).toContain(challenge);
+        else expect(res.headers.get("WWW-Authenticate")).toBeNull();
+        const text = await res.text();
+        expect(JSON.parse(text)).toEqual(body);
+        expect(text).not.toContain(INBOUND);
+        expect(logs.join("\n")).toContain(obo.detail);
+        expect(logs.join("\n")).not.toContain(INBOUND);
+      } finally {
+        console.warn = warn;
+        console.error = err;
+      }
+    });
+  }
+  it("budgets: a cache miss is admitted + settled with its answer; a cache hit costs nothing; a refusal → 429 before any exchange", async () => {
+    const settled: string[] = [];
+    let admits = 0;
+    const budgets = { admit: () => (admits++, { ok: true as const, settle: (r: string) => void settled.push(r) }), failed: () => {} };
+    await request(entraApp({ budgets }).app, INBOUND);
+    await request(entraApp({ budgets, obo: { kind: "reauth", detail: "x" } }).app, INBOUND);
+    await request(entraApp({ budgets, obo: { kind: "unavailable", detail: "x" } }).app, INBOUND);
+    expect([admits, settled]).toEqual([3, ["valid", "invalid", "unavailable"]]);
+    await request(entraApp({ budgets, cached: true }).app, INBOUND);
+    expect(admits).toBe(3);
+    const refusing = entraApp({ budgets: { admit: () => ({ ok: false as const, retryAfterSec: 7 }), failed: () => {} } });
+    const res = await raw(refusing.app, INBOUND);
+    expect(res.status).toBe(429);
+    expect(refusing.seen.exchanged).toEqual([]);
+  });
+  it("a token failing local validation counts as a failure for the caller's address", async () => {
+    let failed = 0;
+    await request(entraApp({ valid: false, budgets: { admit: () => ({ ok: true as const, settle: () => {} }), failed: () => void failed++ } }).app, INBOUND);
+    expect(failed).toBe(1);
+  });
+});

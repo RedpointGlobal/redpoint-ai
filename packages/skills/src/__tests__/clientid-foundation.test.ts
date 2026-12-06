@@ -69,9 +69,16 @@ describe("clientId-foundation dedup", () => {
     }
   });
 
-  it("CLIENTID_FOUNDATION is the SUPERSET — keeps the 401/empty-UUID rationale + the redispatch + default", () => {
+  it("CLIENTID_FOUNDATION is the SUPERSET — keeps the 401/empty-UUID rationale + the switch + default", () => {
     expect(CLIENTID_FOUNDATION).toContain("RPI_DEFAULT_CLIENT_ID");
-    expect(CLIENTID_FOUNDATION).toContain("rpi-clients");
+    // A tenant name is never resolved through the cluster-admin directory: the parent switches with set_active_tenant.
+    expect(CLIENTID_FOUNDATION).toContain("switch to it with **`set_active_tenant`**, then redispatch with no `clientId`");
+    expect(CLIENTID_FOUNDATION).toContain("Never resolve a tenant name through the rpi-clients skill");
+    expect(CLIENTID_FOUNDATION).not.toContain("redispatch via the **rpi-clients** skill");
+    // The active tenant's name runs as-is — but ONLY on an exact (case-insensitive) match; a
+    // partial / near match bounces to the parent's set_active_tenant (no silent wrong tenant).
+    expect(CLIENTID_FOUNDATION).toContain("If it is EXACTLY the **active RPI tenant's** name (named at the top of this prompt; the same name, ignoring case), ignore it");
+    expect(CLIENTID_FOUNDATION).toContain("Any other name — a different tenant, or only a partial / near match — do NOT forward it and do NOT guess");
     expect(CLIENTID_FOUNDATION).toContain("empty UUID");
     expect(CLIENTID_FOUNDATION).toContain("401");
   });

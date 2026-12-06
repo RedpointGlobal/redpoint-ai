@@ -38,7 +38,7 @@ export function registerSourceTools(server: McpServer, client: DRHApiClient) {
     },
     async ({ databaseId, clientId }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(
           await client.request("GET", "/api-op/v1/sources", {
             query: { databaseId: dbId },

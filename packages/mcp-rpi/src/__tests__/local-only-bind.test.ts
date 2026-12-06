@@ -38,8 +38,8 @@ async function boot(env: Record<string, string>): Promise<{ port: number; log: (
     PATH: process.env.PATH ?? "",
     HOME: cwd,
     // Every contract key present (empty), so the root .env can fill none of them.
-    // (scripts/__tests__/binary-env.test.ts holds the contract to every env var
-    // src/ reads, so a new key joins this list or fails that test.)
+    // (the repo's scripts/__tests__/env-scopes.test.ts holds the key table to every
+    // env var the code reads, so a new key is classified or fails that test.)
     ...Object.fromEntries(BINARY_ENV_KEYS.map((k) => [k.key, ""])),
     RPI_MCP_HTTP_PORT: String(port),
     ...env,
@@ -94,7 +94,7 @@ describe("the bind per mode (src/http.ts)", () => {
     expect(await reachable(`http://127.0.0.1:${port}/mcp`, { origin: "null" })).toBe(403);
     expect(await reachable(`http://127.0.0.1:${port}/health`, { host: `evil.example:${port}` })).toBe(403);
     // The per-peer flood ceiling only (every client here is the loopback peer): no
-    // per-user cap at 121 — one account, local clients only.
+    // per-user cap at 121 — it would cap the headless sidecar and the routing eval.
     let first429 = 0;
     for (let i = 1; i <= MAX_REQUESTS_PER_PEER + 5 && !first429; i++) if ((await fetch(`http://127.0.0.1:${port}/health`)).status === 429) first429 = i;
     // (The boot poll and the checks above already spent a few of the window's requests.)
@@ -103,8 +103,8 @@ describe("the bind per mode (src/http.ts)", () => {
     expect(first429).toBeGreaterThan(MAX_REQUESTS_PER_USER + 1);
   }, 30_000);
 
-  it("token mode (AUTH_REQUIRED unset): every interface, no local-only rule", async () => {
-    const { port, log } = await boot({});
+  it("token mode (AUTH_REQUIRED unset, an explicit RPI_PIN_CLIENT_ID): every interface, no local-only rule", async () => {
+    const { port, log } = await boot({ RPI_PIN_CLIENT_ID: "false" });
     expect(log()).toContain(`starting on port ${port} (all interfaces)`);
     const lan = lanAddress();
     if (lan) expect(await reachable(`http://${lan}:${port}/health`)).toBe(200);

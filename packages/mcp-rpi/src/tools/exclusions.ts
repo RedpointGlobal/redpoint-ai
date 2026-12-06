@@ -48,7 +48,8 @@ const EXCLUSION_BUCKETS: { name: string; match: (path: string, opId: string) => 
   },
   {
     name: "qa-swagger",
-    match: (p, o) => /\/qa|\/swagger|\.well-known/.test(`${p} ${o}`.toLowerCase()),
+    // RPI-internal test routes too: /qa-* (7.8) and /unit-tests/* (7.9).
+    match: (p, o) => /\/qa|\/unit-tests|\/swagger|\.well-known/.test(`${p} ${o}`.toLowerCase()),
   },
   {
     name: "mercury-published-content",

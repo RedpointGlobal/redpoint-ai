@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 
-// Load the repo's .env — Bun only auto-loads .env from the cwd, which may differ.
+// Load root .env for monorepo — Bun only auto-loads .env from cwd,
+// which is packages/mcp-rpi/ when run via workspace filter.
 const __mcpDir = dirname(fileURLToPath(import.meta.url));
 const rootEnv = join(__mcpDir, "../../../.env");
 if (existsSync(rootEnv)) {
@@ -39,9 +40,14 @@ import { MCP_RPI_VERSION } from "./version.js";
 import { RPIConfigSchema, RPILoginOnlyConfigSchema, resolveProxyEnabled, isLoginOnly, missingRpiVarsIn, proxyOnlyBanner } from "./config.js";
 import { RPIAuthService, type ProxyLoginStatus } from "./client/rpi-auth.js";
 import { createRpiAuthMiddleware } from "./middleware/auth.js";
-import { buildProtectedResourceMetadata } from "./oauth-metadata.js";
-import { discoverOidcConfig, createOidcVerifier } from "./client/oidc-discovery.js";
+import { buildProtectedResourceMetadata, mcpResourceUrl } from "./oauth-metadata.js";
+import { createOidcVerifier } from "./client/oidc-discovery.js";
+import { authHealth, discoverAuthServer, type AuthDiscovery } from "./client/auth-server.js";
 import { SessionStore, SESSION_LIMITS, ownerOf } from "./session-store.js";
+import { createRemoteJWKSet } from "jose";
+import { createEntraValidator, createOboExchanger, entraJwksUri, entraScopes, entraTenantProblem, readEntraConfig, type EntraConfig } from "./entra-obo.js";
+import type { EntraAuth } from "./middleware/auth.js";
+import { sessionLogLine } from "./session-log.js";
 
 /** Token mode: the server-wide session cap (the per-token and per-user caps stay 20). */
 const TOKEN_MODE_MAX_SESSIONS = 200;
@@ -62,8 +68,8 @@ import type { OidcVerifier } from "./client/oidc-discovery.js";
 // client (see config.ts).
 //
 // PINNABLE settings: a build may compile these in (`bun build --define
-// process.env.X=…`, so a deployer can't edit its auth: the hardened-pinned container
-// does). --define replaces only LITERAL `process.env.X` reads, so every
+// process.env.X=…`, so a deployer can't edit its auth — to be reinstated for the
+// headless sidecar image before any customer ship). --define replaces only LITERAL `process.env.X` reads, so every
 // decision below reads them through this view, built from literal reads; with
 // no defines it holds exactly process.env's values.
 const pinnedEnv: NodeJS.ProcessEnv = {
@@ -80,16 +86,44 @@ const missingRpiVars = missingRpiVarsIn(pinnedEnv);
 const loginOnly = isLoginOnly(pinnedEnv);
 
 // Secure-by-default: auth is required unless AUTH_REQUIRED is explicitly "false"
-// (an UNSET value → required).
+// (an UNSET value → required). Matches the orchestrator's gate + boot guard (headless line).
 const authRequired = process.env.AUTH_REQUIRED !== "false";
+
+// Token mode needs an EXPLICIT tenant choice, never an unpinned server by accident:
+// RPI_PIN_CLIENT_ID=true (one tenant, RPI_DEFAULT_CLIENT_ID — the hardened container
+// compiles it on) or =false (deliberately multi-tenant: callers pick their tenant per
+// call). Unset (or anything else) → refused before anything starts (exit 78: a
+// configuration error). Env-credential mode (AUTH_REQUIRED=false) is unaffected.
+if (authRequired && pinnedEnv.RPI_PIN_CLIENT_ID !== "true" && pinnedEnv.RPI_PIN_CLIENT_ID !== "false") {
+  console.error(
+    "[mcp-rpi] REFUSED — token mode (AUTH_REQUIRED on) needs an explicit tenant choice: RPI_PIN_CLIENT_ID=true " +
+      "(one tenant: RPI_DEFAULT_CLIENT_ID) or RPI_PIN_CLIENT_ID=false (callers pick their tenant).",
+  );
+  process.exit(78);
+}
 
 // Env-credential mode: no sign-in (AUTH_REQUIRED=false) and the proxy user on —
 // every call runs as that one RPI account, so whoever reaches the server acts as it.
 // The server is then LOCAL-ONLY: it binds the loopback interface (no LAN), refuses
 // a browser page from another site and a non-loopback Host (./local-only.ts), and
 // applies the per-peer flood ceiling (./rate-limit.ts; no per-user budget: one
-// account, local clients only). No setting widens it. With a token the token is
+// account, local clients only — it would only cap the headless sidecar and the
+// routing eval). No setting widens it. With a token the token is
 // the gate, and the server keeps every interface (a container, a deployment).
+// The server's own Entra app (./entra-obo.ts): only when configured, and then only in
+// token mode with RPI's Microsoft provider (checked after discovery). Partly configured,
+// or configured without token mode → refused before anything starts (exit 78).
+const entraMode = readEntraConfig(process.env);
+if (entraMode.mode === "invalid") {
+  console.error(`[mcp-rpi] REFUSED — ${entraMode.error}.`);
+  process.exit(78);
+}
+if (entraMode.mode === "on" && !authRequired) {
+  console.error("[mcp-rpi] REFUSED — Entra sign-in (RPI_MCP_ENTRA_*) needs token mode (AUTH_REQUIRED on).");
+  process.exit(78);
+}
+const entraConfig: EntraConfig | null = entraMode.mode === "on" ? entraMode.config : null;
+
 const envCredentialMode = !authRequired && (() => {
   try {
     return resolveProxyEnabled(pinnedEnv);
@@ -108,6 +142,11 @@ interface NormalSetup {
   // Protected Resource Metadata for MCP OAuth clients). null when no OpenID
   // provider is configured → discovery endpoints 404.
   oidcIssuer: string | null;
+  // The scopes advertised with it (PRM + the 401 challenge): the default OIDC
+  // scopes, or Entra's Interaction API scope (./client/auth-server.ts).
+  oauthScopes: string[] | null;
+  // What boot discovery found (token mode only; null with AUTH_REQUIRED=false) — on /health.
+  authDiscovery: AuthDiscovery | null;
   // Runtime mask. instanceEndpoints = the running instance's served,
   // normalized endpoint-set (null = spec unreachable → fail-open, no mask).
   // maskStatus is the operator-visible health (a SOFT note — never DegradedSetup,
@@ -123,6 +162,8 @@ interface NormalSetup {
   instanceVersion: string | null;
   // The proxy user's login, tried once at boot (null when the proxy is off).
   proxyLogin: ProxyLoginStatus | null;
+  // The server's own Entra app (local validation + On-Behalf-Of), when configured.
+  entra: (EntraAuth & { config: EntraConfig }) | null;
 }
 interface DegradedSetup {
   degraded: true;
@@ -190,12 +231,54 @@ if (missingRpiVars.length > 0) {
     if (proxyLogin) console.error(`[mcp-rpi] proxy user "${config.proxyUser}" login at boot: ${proxyLogin}`);
     let oidcVerifier: OidcVerifier | null = null;
     let oidcIssuer: string | null = null;
+    let oauthScopes: string[] | null = null;
+    let authDiscovery: AuthDiscovery | null = null;
+    let entra: (EntraAuth & { config: EntraConfig }) | null = null;
     if (authRequired) {
-      const oidcConfig = await discoverOidcConfig(authService);
-      if (oidcConfig) {
-        oidcVerifier = createOidcVerifier(oidcConfig);
-        oidcIssuer = oidcConfig.issuer;
-        console.error(`OIDC verification enabled (issuer: ${oidcConfig.issuer})`);
+      authDiscovery = await discoverAuthServer(authService);
+      const server = authDiscovery.server;
+      if (entraConfig) {
+        // Configured for Entra, so RPI must be Entra-backed: its login settings name the
+        // tenant, RPI's API app and the downstream scope. Otherwise refuse (exit 78).
+        if (server?.kind !== "microsoft") {
+          console.error(
+            `[mcp-rpi] REFUSED — Entra sign-in is configured but RPI's login settings show no Microsoft provider ` +
+              `(${authDiscovery.status}${authDiscovery.reason ? `: ${authDiscovery.reason}` : ""}).`,
+          );
+          process.exit(78);
+        }
+        const tenantProblem = entraTenantProblem(entraConfig, server.tenantId);
+        if (tenantProblem) {
+          console.error(`[mcp-rpi] REFUSED — ${tenantProblem}.`);
+          process.exit(78);
+        }
+        const apiScope = server.apiScopes.join(" ");
+        entra = {
+          config: entraConfig,
+          consentMissing:
+            `Admin consent is missing: the MCP server's app registration (${entraConfig.clientId}) needs the delegated permission ` +
+            `${apiScope} (RPI's Interaction API), granted with admin consent.`,
+          validate: createEntraValidator({ tenantId: server.tenantId, clientId: entraConfig.clientId, keys: createRemoteJWKSet(new URL(entraJwksUri(server.tenantId))) }),
+          obo: createOboExchanger({ tenantId: server.tenantId, clientId: entraConfig.clientId, scope: apiScope, credential: entraConfig.credential }),
+        };
+        oidcIssuer = server.issuer;
+        // The scopes depend on the resource, derived per request like the PRM's (below).
+        oauthScopes = null;
+        console.error(
+          `[mcp-rpi] Entra sign-in with the server's own app: resource = this server's /mcp URL (its Application ID URI), authority ${server.issuer}; ` +
+            `clients use the pre-registered client id ${entraConfig.clientId}; tokens are validated for that app only and ` +
+            `exchanged On-Behalf-Of for ${server.apiScopes.join(" ")} (credential: ${entraConfig.credential.kind}).`,
+        );
+      } else if (server?.kind === "openid") {
+        oidcVerifier = createOidcVerifier(server.oidc);
+        oidcIssuer = server.issuer;
+        oauthScopes = server.scopes;
+        console.error(`OIDC verification enabled (issuer: ${server.issuer})`);
+      } else if (server?.kind === "microsoft") {
+        // Advertised for client OAuth; tokens are validated by RPI (no local verifier).
+        oidcIssuer = server.issuer;
+        oauthScopes = server.scopes;
+        console.error(`OAuth discovery enabled (Entra authority: ${server.issuer}); tokens validated by RPI`);
       } else {
         console.error(
           "OIDC not detected — using validateTokenStatus for all token verification",
@@ -233,12 +316,15 @@ if (missingRpiVars.length > 0) {
       authService,
       oidcVerifier,
       oidcIssuer,
+      oauthScopes,
+      authDiscovery,
       instanceEndpoints,
       maskStatus,
       maskedCount: null,
       versionStatus,
       instanceVersion: spec.version,
       proxyLogin,
+      entra,
     };
   }
 }
@@ -294,6 +380,16 @@ app.get("/health", (c) =>
             builtAgainst: BUILT_AGAINST_API_VERSION,
           },
           ...(setup.proxyLogin ? { proxyLogin: setup.proxyLogin } : {}),
+          // Token mode: what sign-in discovery found at boot (why the OAuth metadata is or isn't served).
+          ...(setup.authDiscovery
+            ? {
+                auth: {
+                  ...authHealth(setup.authDiscovery),
+                  // The server's own Entra app: the mode and the client id MCP clients use (public, not a secret).
+                  ...(setup.entra ? { mode: "entra-obo", clientId: setup.entra.config.clientId } : {}),
+                },
+              }
+            : {}),
         },
   ),
 );
@@ -302,6 +398,10 @@ app.get("/health", (c) =>
 // issuer discovered at boot. null in degraded mode or when no OpenID provider
 // is configured, which makes the discovery endpoints 404 (no AS to advertise).
 const oidcIssuer = setup.degraded ? null : setup.oidcIssuer;
+const oauthScopes = setup.degraded ? null : setup.oauthScopes;
+// The server's own Entra app: the scopes name this server's /mcp URL (its Application ID URI), per request.
+const entraOn = !setup.degraded && !!setup.entra;
+const scopesFor = (req: Context["req"]) => (entraOn ? entraScopes(mcpResourceUrl(req)) : (oauthScopes ?? undefined));
 
 // RFC 9728 Protected Resource Metadata — served UNAUTHENTICATED so an external
 // MCP client hitting a 401 can discover the authorization server. Path-inserted
@@ -312,7 +412,7 @@ const servePrm = (c: Context) => {
   if (!oidcIssuer) {
     return c.json({ error: "OAuth protected-resource metadata not available" }, 404);
   }
-  return c.json(buildProtectedResourceMetadata(c.req, oidcIssuer));
+  return c.json(buildProtectedResourceMetadata(c.req, oidcIssuer, scopesFor(c.req)));
 };
 app.get("/.well-known/oauth-protected-resource", servePrm);
 app.get("/.well-known/oauth-protected-resource/mcp", servePrm);
@@ -345,7 +445,7 @@ if (setup.degraded) {
   // module-level singleton would 500 on every subsequent session. Shared
   // `authService` (proxy token cache) and `oidcVerifier` are reused.
   // Sessions live in the owner-bound, idle-expiring, capped registry
-  // (./session-store.ts).
+  // (./session-store.ts — the orchestrator's contract, mirrored).
   // Token mode (callers present their own tokens, any number of them) caps the
   // whole server at TOKEN_MODE_MAX_SESSIONS and each user at 20 (./user-sessions.ts)
   // on top of the per-token cap.
@@ -363,6 +463,8 @@ if (setup.degraded) {
     oidcVerifier,
     !!oidcIssuer,
     authRequired ? new ValidationGuard() : null,
+    entraOn ? (req) => entraScopes(mcpResourceUrl(req)) : (oauthScopes ?? undefined),
+    setup.entra,
   );
   // After auth, token mode: each verified caller's request budget.
   const perUser = authRequired
@@ -372,7 +474,8 @@ if (setup.degraded) {
   app.all("/mcp", authMw, ...perUser, async (c) => {
     const sessionId = c.req.header("mcp-session-id");
     const authInfo = c.get("authInfo");
-    const owner = ownerOf(authInfo?.token);
+    // The caller's own token owns the session (an On-Behalf-Of token renews on its own clock).
+    const owner = authInfo?.owner ?? ownerOf(authInfo?.token);
 
     // An unknown, foreign or expired session id: ONE identical 404.
     if (sessionId) {
@@ -399,11 +502,11 @@ if (setup.degraded) {
       onsessioninitialized: (id: string): void => {
         slot.commit(id, transport);
         userSlot?.commit(id);
-        console.error(`Session initialized: ${id}`);
+        console.error(sessionLogLine("opened", sessions.size));
       },
       onsessionclosed: (id: string): void => {
         forget(id);
-        console.error(`Session closed: ${id}`);
+        console.error(sessionLogLine("closed", sessions.size));
       },
     });
 
@@ -458,10 +561,10 @@ if (setup.degraded) {
   console.error(`MCP mode: DEGRADED (reason: ${setup.reason})`);
 }
 
-// TIMEOUT INVARIANT (do not break): tool poll budget < the MCP client's abort
-// < this Bun.serve idleTimeout. Currently:
+// TIMEOUT INVARIANT (do not break): tool poll budget < the orchestrator's MCP
+// client abort < this Bun.serve idleTimeout. Currently:
 //   selection-rules DEFAULT_TIMEOUT_SECONDS 220s
-//   < a client transport timeout (240s is typical)
+//   < the orchestrator's patched-transport DEFAULT_TIMEOUT_MS 240s (headless line)
 //   < idleTimeout 255s (Bun's hard ceiling).
 // Bun caps idleTimeout at 255s — it is the LOWEST ceiling, which is why the
 // tool budget is forced down to 220 (NOT raised to 300 "to match Java

@@ -24,7 +24,7 @@
     "ai": "6.0.174",
     "drizzle-orm": "0.45.2",
     "express": "5.2.1",
-    "hono": "4.13.13",
+    "hono": "4.13.16",
     "jose": "6.2.2",
     "ollama-ai-provider-v2": "3.5.0",
     "pino": "9.14.0",

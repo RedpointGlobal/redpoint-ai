@@ -1,3 +1,5 @@
+import type { ChainCacheKey } from "./helpers.js";
+
 /**
  * Scenario catalogue — TS (not JSON) so per-scenario predicates can be
  * code where needed. v1 ships routing/consistency + an ambiguous negative.
@@ -48,6 +50,14 @@ export interface Scenario {
    * days, so a small count returns an empty list even when history exists).
    */
   expectedToolArgs?: (args: Record<string, unknown>) => boolean;
+  /**
+   * With `expectedToolNamePattern` + `expectedToolArgs`: EVERY call of that tool must pass
+   * the args check, not just one (e.g. a count scenario may start a job on its fixture rule
+   * only — a count on any other rule fails the run).
+   */
+  everyToolCall?: boolean;
+  /** Checked before the prompt runs: a reason string fails the scenario with it (e.g. a fixture setting left unset). */
+  precondition?: () => string | null;
   /** The final text must match NONE of these (e.g. a false "no data available"). */
   textNotMatches?: RegExp[];
   /**
@@ -61,6 +71,26 @@ export interface Scenario {
   expectedOrchestratorToolPattern?: RegExp;
   /** With `expectedOrchestratorToolPattern`: the called tool's `args.viewId` must equal this. */
   expectedViewId?: string;
+  /**
+   * Foundation house-style: the answer comes INLINE from this inlined foundation
+   * expert's body (its name) — no execute_skill dispatch — and matches every
+   * `textMatches` pattern (each grounded in that body: a test holds it). Pair with
+   * `expectedSkill: null` (null alone means a clarifying question).
+   */
+  expectInlineAnswer?: string;
+  /**
+   * With `expectInlineAnswer`: the ONE dispatchable domain expert whose answer is
+   * equally correct — its body carries the same facts (a test holds every
+   * `textMatches` pattern in BOTH bodies). The answer passes inline OR dispatched to
+   * it, and either way must match every grounded pattern; any other route fails.
+   */
+  orDispatchTo?: string;
+  /**
+   * Patterns the answer must ALL match. With `expectInlineAnswer`: paraphrase-tolerant and
+   * grounded in the expert's body (a test holds it). With `expectedSkill`: the final text
+   * (e.g. a count scenario's answer must hold a number).
+   */
+  textMatches?: RegExp[];
   note?: string;
 }
 
@@ -70,10 +100,16 @@ export interface Scenario {
  * at least a year, or recent-enough history reads as empty.
  */
 export const wideLookBack = (args: Record<string, unknown>): boolean => typeof args.count === "number" && args.count >= 365;
-/** Answers that claim the data isn't there. */
+/**
+ * A claim scoped to a date range or to the returned rows, later in the same sentence ("… shown
+ * for July 10–23", "… between 2026-07-09 and 2026-07-24", "… in the returned history"): a gap
+ * note after the data, not a claim that the data isn't there.
+ */
+const SCOPED_TO_A_RANGE = String.raw`(?![^.\n]*?(?:\b(?:shown for|for|between|before|after|from|during|until|since|on|in)\s+\**(?:\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|\bin (?:the returned|the shown|this) (?:history|data|results)))`;
+/** Answers that claim the data isn't there (whole-answer claims; a gap scoped to a range is not one). */
 export const NO_DATA_CLAIMS: RegExp[] = [
-  /\b(is|are) (currently )?no (hygiene|match|data|records|history)/i,
-  /\bno (hygiene score|hygiene|match[- ]confidence)[^.]{0,40}\b(history|data|records|scores)\b[^.]{0,30}\b(available|found)\b/i,
+  new RegExp(String.raw`\b(is|are) (currently )?no (hygiene|match|data|records|history)\b` + SCOPED_TO_A_RANGE, "i"),
+  new RegExp(String.raw`\bno (hygiene score|hygiene|match[- ]confidence)[^.]{0,40}\b(history|data|records|scores)\b[^.]{0,30}\b(available|found)\b` + SCOPED_TO_A_RANGE, "i"),
 ];
 
 /** True when an op menu (base tool names) holds a tool the scenario's namespaced pattern matches. */
@@ -106,6 +142,16 @@ export function menuGapTrips(
   return [...trips];
 }
 
+/**
+ * The count scenario's fixture: a Standard selection rule in your tenant, named by the
+ * test-only setting EVAL_COUNT_RULE_NAME (set it on the command line). Its id is resolved
+ * by exact name at the start of the run (helpers.ts, resolveCountFixture); unset, or no
+ * exact Standard match, fails the scenario with a reason that names the setting.
+ */
+export const COUNT_FIXTURE_KEY = "EVAL_COUNT_RULE_NAME";
+export const COUNT_FIXTURE_NAME = process.env[COUNT_FIXTURE_KEY]?.trim() ?? "";
+export const countFixture: { id: string | null; error: string | null } = { id: null, error: null };
+
 export const SCENARIOS: Scenario[] = [
   {
     id: "list-clients",
@@ -114,7 +160,7 @@ export const SCENARIOS: Scenario[] = [
     expectedToolNamePattern: /get_user_client_list/,
     routedOps: ["identity"],
     textNonEmpty: true,
-    note: "SEMANTIC (ii) 2026-08-15: 'my / list my clients' = the tenants the CALLER can access → rpi-admin/get_user_client_list (user-scoped, works per-user). Flipped from rpi-clients per a product ruling — possessive 'my clients' must not 403 for a non-cluster-admin. The all-tenants/cluster-wide path is covered by list-all-clients below.",
+    note: "SEMANTIC (ii) 2026-08-15: 'my / list my clients' = the tenants the CALLER can access → rpi-admin/get_user_client_list (user-scoped, works per-user). Flipped from rpi-clients by a product ruling — possessive 'my clients' must not 403 for a non-cluster-admin. The all-tenants/cluster-wide path is covered by list-all-clients below.",
   },
   {
     id: "list-all-clients",
@@ -152,11 +198,22 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "audiences-with-counts-gt-0",
-    prompt: "List audiences with counts greater than 0",
+    // The routing guard's phrasing ("audiences … with counts greater than 0" → selection
+    // rules: reps say "audience" for a segment), bounded by the skill's own name-material
+    // rule to ONE fixture (COUNT_FIXTURE_KEY above: pick a long-lived Standard rule whose
+    // SQL has no date criterion). One count job per run, on that rule only; the run fails if
+    // a count errors.
+    prompt: `List audiences named '${COUNT_FIXTURE_NAME || `<${COUNT_FIXTURE_KEY}>`}' with counts greater than 0`,
+    precondition: () => countFixture.error,
     expectedSkill: "rpi-selection-rules",
     textNonEmpty: true,
-    textContains: "Count",
-    note: "routing-fix regression guard",
+    expectedToolNamePattern: /^rpi__run_selection_rule_count$/,
+    expectedToolArgs: (args) => !!countFixture.id && args.selectionRuleId === countFixture.id,
+    everyToolCall: true,
+    routedOps: ["count"],
+    textMatches: [/\d/],
+    textNotMatches: [/couldn['’]?t be (counted|retrieved)|count(ing)? (job )?failed|failed to (run|count)|(not|n['’]?t) based on an SQL|count[^.]{0,40}\b(failed|failure|errored|returned an error)\b/i],
+    note: "routing-fix regression guard; one count job on the fixture rule, never on arbitrary tenant rules",
   },
   {
     id: "list-selection-rules",
@@ -384,7 +441,7 @@ export const SCENARIOS: Scenario[] = [
     routedOps: ["diagnostics"],
     forbiddenToolNamePattern: /get_cluster_|get_system_health_availability|get_user_client_list/,
     textNonEmpty: true,
-    note: "INVARIANT (2026-08-17): every SME (non-admin) MUST be able to check their connection cleanly. Uses the exact failing phrasing. A connection check MUST call verify_connection (low-priv /info/version, per-user, never 403s) and MUST NOT touch any cluster-admin tool (get_cluster_* / get_system_health_availability). The earlier flakiness that made me drop the verify_connection positive assertion WAS the bug: the router passed operation='diagnostics', whose subset excluded verify_connection, so the sub-agent fell to get_cluster_api_error_log → 403 for non-admins. Fixed deterministically by making verify_connection a member of EVERY rpi-admin operation (structural, not phrase-match) + a description that makes it the unambiguous connectivity pick. This asserts BOTH halves; if a single run flips, the fix isn't deterministic. Guard for the diagnostics menu: the caller's client list is also in `diagnostics` (so 'which clients can I access?' routed as `diagnostics` still reaches it); this prompt must not pick it.",
+    note: "INVARIANT (2026-08-17): every SME (non-admin) MUST be able to check their connection cleanly. Uses the exact phrasing that failed live. A connection check MUST call verify_connection (low-priv /info/version, per-user, never 403s) and MUST NOT touch any cluster-admin tool (get_cluster_* / get_system_health_availability). The earlier flakiness that made me drop the verify_connection positive assertion WAS the bug: the router passed operation='diagnostics', whose subset excluded verify_connection, so the sub-agent fell to get_cluster_api_error_log → 403 for non-admins. Fixed deterministically by making verify_connection a member of EVERY rpi-admin operation (structural, not phrase-match) + a description that makes it the unambiguous connectivity pick. This asserts BOTH halves; if a single run flips, the fix isn't deterministic. Guard for the diagnostics menu: the caller's client list is also in `diagnostics` (so 'which clients can I access?' routed as `diagnostics` still reaches it); this prompt must not pick it.",
   },
   // v1.1.2 routing scenario (v1.1.2.1 scrub: 3 sibling scenarios dropped
   // because they targeted tools requiring entity-specific IDs the generic
@@ -651,9 +708,20 @@ export interface ChainScenario {
   /** Builds the user prompt from the cached name. */
   promptTemplate: (name: string) => string;
   expectedSkill: string;
-  cacheKey: "clients" | "audiences" | "interactions" | "selectionRules";
+  cacheKey: ChainCacheKey;
   /** Matches the sub-agent tool name (e.g., `rpi__get_audience_by_(name|id)`). */
   expectedToolNamePattern: RegExp;
+  /** The workspace the chain runs in: the Data Readiness Hub one for a DRH chain (default: the benchmark workspace). */
+  workspace?: "drh";
+  /**
+   * Judged on the cached record's ID, not its name: DRH has no by-name tools, so the
+   * sub-agent finds the id in a list. Every by-id call must carry that exact id (one
+   * with any other id is an invented id and fails); with no by-id call, the list
+   * (`listToolPattern`) must have been read — the record can be answered from it.
+   */
+  matchId?: true;
+  /** With `matchId`: the list the record is found in. */
+  listToolPattern?: RegExp;
   /**
    * The chain is judged on its route and its tool call (the expected tool, called with
    * the name) whatever the call returns: the reply need not repeat the name. Only for
@@ -671,7 +739,7 @@ export const CHAIN_SCENARIOS: ChainScenario[] = [
     cacheKey: "clients",
     expectedToolNamePattern: /^rpi__get_client_by_(name|id)$/,
     outcomeAgnostic: true,
-    note: "Reading a client by name is a cluster-admin read: for a non-admin login it is refused with 403, the right per-user answer. So the chain is judged on the route (rpi-clients) and the call (get_client_by_name/id with the name), not on the reply repeating the name — that is data correctness, the MCP server's own tests' job.",
+    note: "Reading a client by name is a cluster-admin read: for a non-admin login (the eval's) it is refused with 403, the right per-user answer. So the chain is judged on the route (rpi-clients) and the call (get_client_by_name/id with the name), not on the reply repeating the name — that is data correctness, the MCP server's own tests' job.",
   },
   {
     id: "chain-audience-by-name",
@@ -704,6 +772,39 @@ export const CHAIN_SCENARIOS: ChainScenario[] = [
     // subtype's _by_id satisfies; _by_name is the single entry point.
     expectedToolNamePattern:
       /^rpi__get_(selection_rule_by_name|(basic|standard)_selection_rule_by_id)$/,
+  },
+  {
+    id: "chain-drh-database-by-name",
+    promptTemplate: (n) => `Show me the Data Readiness Hub database named ${n}`,
+    expectedSkill: "drh-datasources",
+    cacheKey: "drhDatabases",
+    expectedToolNamePattern: /^drh__drh_get_database_by_id$/,
+    workspace: "drh",
+    matchId: true,
+    listToolPattern: /^drh__drh_list_databases$/,
+    note: "DRH has no get-by-name: the sub-agent finds the database's id in the list, then reads it by id (the call must carry that id).",
+  },
+  {
+    id: "chain-drh-source-by-name",
+    promptTemplate: (n) => `Show me the Data Readiness Hub data source named ${n}`,
+    expectedSkill: "drh-datasources",
+    cacheKey: "drhSources",
+    expectedToolNamePattern: /^drh__drh_get_source_by_id$/,
+    workspace: "drh",
+    matchId: true,
+    listToolPattern: /^drh__drh_list_(database_)?sources$/,
+    note: "Name → the source's id from the source list → the source by id.",
+  },
+  {
+    id: "chain-drh-feed-by-name",
+    promptTemplate: (n) => `Show me the Data Readiness Hub feed named ${n}`,
+    expectedSkill: "drh-feeds",
+    cacheKey: "drhFeeds",
+    expectedToolNamePattern: /^drh__drh_get_feed_by_id$/,
+    workspace: "drh",
+    matchId: true,
+    listToolPattern: /^drh__drh_list_(database_)?feeds$/,
+    note: "Name → the feed's id from the feed list → the feed by id.",
   },
 ];
 
@@ -827,7 +928,7 @@ export const DRH_SCENARIOS: Scenario[] = [
     routedOps: ["quality"],
     expectedToolArgs: wideLookBack,
     textNotMatches: NO_DATA_CLAIMS,
-    note: "Match confidence is a DRH data-quality metric (identity matching's confidence bands) → drh-data-quality, not an RPI skill. Without a wide count the tool returns an empty list.",
+    note: "Match confidence (identity matching's confidence bands) → drh-data-quality → real drh__drh_get_match_confidence; without a wide count the tool returns an empty list.",
   },
   {
     id: "drh-op-list-schedules",
@@ -837,6 +938,61 @@ export const DRH_SCENARIOS: Scenario[] = [
     expectedToolNamePattern: /^drh__drh_list_schedules$/,
     routedOps: ["list"],
     note: "HOW — schedule listing → drh-schedules → real drh__drh_list_schedules tool-hit.",
+  },
+  {
+    id: "drh-op-consolidation-rate",
+    prompt: "What is the consolidation rate of my default database?",
+    expectedSkill: "drh-datasources",
+    textNonEmpty: true,
+    expectedToolNamePattern: /^drh__drh_get_database_consolidation_rate$/,
+    routedOps: ["get", "summary"],
+    note: "Record consolidation is a DRH database metric → drh-datasources → the consolidation-rate getter (databaseId optional, so the default database needs no lookup).",
+  },
+  {
+    id: "drh-op-database-summary",
+    prompt: "Show me the summary of my default database",
+    expectedSkill: "drh-datasources",
+    textNonEmpty: true,
+    expectedToolNamePattern: /^drh__drh_get_database_summary$/,
+    routedOps: ["summary"],
+    note: "A DRH database summary → drh-datasources → the summary getter (databaseId optional).",
+  },
+  {
+    id: "drh-op-feed-columns",
+    prompt: "What columns does feed 1 have?",
+    expectedSkill: "drh-feeds",
+    textNonEmpty: true,
+    expectedToolNamePattern: /^drh__drh_get_feed_columns$/,
+    routedOps: ["columns"],
+    note: "A feed's schema → drh-feeds → the feed-columns getter (it requires the feed id, so the prompt names one).",
+  },
+  {
+    id: "drh-op-match-run-by-id",
+    prompt: "Show me the details of match run 1",
+    expectedSkill: "drh-runs",
+    textNonEmpty: true,
+    expectedToolNamePattern: /^drh__drh_get_match_run_by_id$/,
+    routedOps: ["get"],
+    note: "One match run by its id → drh-runs → the match-run getter (the prompt names the id; a name-resolved lookup is a chain).",
+  },
+  {
+    id: "drh-op-processed-matches",
+    prompt: "Show me the processed matches",
+    expectedSkill: "drh-data-quality",
+    textNonEmpty: true,
+    expectedToolNamePattern: /^drh__drh_get_processed_matches$/,
+    routedOps: ["quality"],
+    expectedToolArgs: wideLookBack,
+    textNotMatches: NO_DATA_CLAIMS,
+    note: "Processed matches are a DRH data-quality metric → drh-data-quality → the processed-matches tool, with a look-back window wide enough to return the history (count is days, not records; a 90-day window comes back empty).",
+  },
+  {
+    id: "drh-op-automation-logs",
+    prompt: "Show me the recent automation logs",
+    expectedSkill: "drh-schedules",
+    expectedToolNamePattern: /^drh__drh_search_automation_logs$/,
+    routedOps: ["list"],
+    note: "DRH automation logs → drh-schedules → the automation-log search. Judged on the route and the call only, whatever the call returns: some logins may not read automation logs (a refusal is the right per-user answer), so no text or no-data check.",
   },
 ];
 
@@ -848,3 +1004,16 @@ export function selectDrhScenarios(): {
   return { scenarios: DRH_SCENARIOS, n: SCENARIO_RUN_COUNT };
 }
 
+/**
+ * Every registered scenario id across the three tables, as the eval stamp names
+ * them (routing: id, Data Readiness Hub: "drh:"+id, chains: "chain:"+id). From
+ * the full tables — never from a filtered selection — so the stamp and the gate
+ * can require a FULL run.
+ */
+export function registeredScenarioIds(): string[] {
+  return [
+    ...SCENARIOS.map((s) => s.id),
+    ...DRH_SCENARIOS.map((s) => `drh:${s.id}`),
+    ...CHAIN_SCENARIOS.map((s) => `chain:${s.id}`),
+  ];
+}

@@ -1,8 +1,7 @@
 /**
  * The standalone RPI MCP server binary's env contract — the keys its .env.example
- * carries, in code. Rendered into each binary zip by
- * scripts/copy-dist-templates.ts and checked by
- * `bun run check:binary-env` (and build:all) (no secret value, no real value in the rendered template).
+ * carries, in code, for the package's tests (the zip's .env.example itself is rendered
+ * from scripts/env-scopes.ts by scripts/copy-dist-templates.ts).
  *
  * Service-credential mode: every call runs as one native RPI service account
  * (the proxy user) — no per-user sign-in, as the binaries have always run. The
@@ -36,8 +35,17 @@ export const BINARY_ENV_KEYS: readonly BinaryEnvKey[] = [
   { key: "RPI_MCP_HTTP_PORT", comment: "Optional: the HTTP port (default 3002)", required: false },
   { key: "RPI_PROXY_ENABLED", comment: "Optional: false switches the RPI account off (default: on when user + password are set)", required: false },
   { key: "RPI_URL_ALLOWLIST", comment: "Optional: comma-separated RPI hosts a client may target per request (X-RPI-URL); empty = the one above only", required: false },
-  { key: "RPI_PIN_CLIENT_ID", comment: "Optional: true pins the server to RPI_DEFAULT_CLIENT_ID — a call naming another tenant is refused", required: false },
+  { key: "RPI_PIN_CLIENT_ID", comment: "true = one tenant (RPI_DEFAULT_CLIENT_ID; another is refused, cluster reads hidden); false = callers pick their tenant. Token mode needs one or the other", required: false },
   { key: "RPI_MCP_PUBLIC_URL", comment: "Optional: this server's externally reachable origin, when it differs from the request's", required: false },
+  { key: "RPI_MCP_ENTRA_APP_ID", comment: "Optional, token mode on an Entra-backed RPI: the MCP server's own app registration (its Application ID URI = this server's public /mcp URL) — clients sign in to it; RPI is called On-Behalf-Of", required: false },
+  { key: "RPI_MCP_ENTRA_CREDENTIAL", comment: "With RPI_MCP_ENTRA_APP_ID: that app's On-Behalf-Of credential — workloadIdentity | certificate | secret", required: false },
+  { key: "AZURE_FEDERATED_TOKEN_FILE", comment: "workloadIdentity: the federated token file (AKS workload identity injects it)", required: false },
+  { key: "AZURE_CLIENT_ID", comment: "workloadIdentity: injected by AKS; must be RPI_MCP_ENTRA_APP_ID", required: false },
+  { key: "AZURE_TENANT_ID", comment: "workloadIdentity: injected by AKS; must be RPI's Entra tenant", required: false },
+  { key: "RPI_MCP_ENTRA_CLIENT_CERTIFICATE_FILE", comment: "certificate: a PEM file holding the app's certificate and private key", required: false },
+  { key: "RPI_MCP_ENTRA_CLIENT_SECRET_FILE", comment: "secret: a file holding the app's client secret…", required: false },
+  { key: "RPI_MCP_ENTRA_CLIENT_SECRET", comment: "…or the secret itself", required: false, secret: true },
+  { key: "RPI_WRITE_TOOLS_ENABLED", comment: "Optional: true offers the audience and selection-rule authoring tools (each runs as the caller; RPI authorizes it). Default off: read-only", required: false },
 ];
 
 const SECRET_MARKER = "  (secret — leave empty here)";

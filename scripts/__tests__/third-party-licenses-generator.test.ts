@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { collectPackages, renderLicenses } from "../generate-third-party-licenses";
+import { collectPackages, lockedPackages, renderLicenses } from "../generate-third-party-licenses";
 
 const roots: string[] = [];
 afterAll(() => {
@@ -56,5 +56,15 @@ describe("collectPackages (Bun store)", () => {
     expect(byId["dup@1.0.0"]).toBe("MIT");
     expect(byId["dup@2.0.0"]).toBe("ISC");
     expect(byId["@scope/lib@3.1.0"]).toBe("Apache-2.0");
+  });
+
+  it("lists only what bun.lock resolves: a store entry an earlier install left behind is not listed", () => {
+    const bun = store("2.0.0");
+    pkg(join(bun, "orphan@9.9.9", "node_modules", "orphan"), "orphan", "9.9.9", "MIT");
+    const lock = `{\n  "packages": {\n    "dup": ["dup@2.0.0", "", {}, "sha512-x"],\n    "uses-dup/dup": ["dup@1.0.0", "", {}, "sha512-y"],\n    "@scope/lib": ["@scope/lib@3.1.0", "", {}, "sha512-z"],\n    "uses-dup": ["uses-dup@1.0.0", "", {}, "sha512-w"],\n  }\n}`;
+    expect([...lockedPackages(lock)].sort()).toEqual(["@scope/lib@3.1.0", "dup@1.0.0", "dup@2.0.0", "uses-dup@1.0.0"]);
+    expect(ids(store("2.0.0"))).not.toContain("orphan@9.9.9");
+    expect(collectPackages(bun).map((p) => `${p.name}@${p.version}`)).toContain("orphan@9.9.9");
+    expect(collectPackages(bun, lockedPackages(lock)).map((p) => `${p.name}@${p.version}`)).toEqual(["@scope/lib@3.1.0", "dup@1.0.0", "dup@2.0.0", "uses-dup@1.0.0"]);
   });
 });

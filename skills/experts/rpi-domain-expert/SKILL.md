@@ -622,3 +622,7 @@ The high-consequence gotchas, consolidated:
 * **Aux-DB-resolution rules** can't be channel filters or export templates.
 * **Translations & metadata** are display-only and never written to exports; exports emit raw values.
 * **Stay in lane.** Select resolutions, audience definitions, and channels; don't author offer-history capture, the Global contact rule, or provider setup (Admin). Recommend metadata from the channel's actual available set.
+
+## Call conventions (the same facts as the foundation notes)
+
+* **`clientId` is the tenant's UUID, never a client name.** Every RPI call is scoped to one tenant by that UUID; a tenant named by the user is resolved to its UUID first.

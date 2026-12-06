@@ -49,8 +49,8 @@ Apply foundation guidance: respect `clientId`, look up `parentFolderID` via the 
 - `get_standard_selection_rule_by_id` — full detail for Standard rules.
 
 ### Job execution
-- `run_selection_rule_count` — start a count job, poll until done, return the count. Works for either subtype (the count job dispatches by ID, not subtype).
-- `run_selection_rule_waterfall` — start a waterfall job (step-by-step count breakdown), poll until done, return results. Same lifecycle as count.
+- `run_selection_rule_count` — start a count job, poll until done, return the count. **Standard rules only**: a Basic (document-database) rule isn't SQL-based, and RPI's count job fails for it. Never start one on a Basic rule — say it can't be counted here.
+- `run_selection_rule_waterfall` — start a waterfall job (step-by-step count breakdown), poll until done, return results. Same lifecycle as count, Standard rules only.
 
 ### SQL inspection (Standard only)
 - `get_selection_rule_sql_count_query` — fetch the generated SQL `COUNT(*)` query for a Standard rule. No job execution. Use this to preview or debug query generation.
@@ -82,8 +82,8 @@ Apply foundation guidance: respect `clientId`, look up `parentFolderID` via the 
 - **0 matches:** fall back to `list_selection_rules(nameFilter: name)` for fuzzy results before declaring "not found".
 
 ### "How many records would this rule return?"
-1. Resolve rule `id` (steps 1–2 above; you don't need the full detail, just the ID).
-2. `run_selection_rule_count` with the `id`. Tool blocks on a default 220-second timeout, polling internally.
+1. Resolve rule `id` and `subTypeName` (steps 1–2 above; you don't need the full detail).
+2. Basic rule → say it can't be counted with this tool (no job). Standard rule → `run_selection_rule_count` with the `id`. Tool blocks on a default 220-second timeout, polling internally.
 3. Surface the count.
 
 If the count tool times out, the rule may be against a slow data source — surface the timeout and suggest the user increase `timeoutSeconds` (range 5–3600) or split the rule.
@@ -104,6 +104,10 @@ This is the waterfall use case (rule has multiple criteria; you want to see how 
 1. `list_basic_selection_rule_document_definitions` — no parameters required beyond `clientId`.
 2. Show names and descriptions.
 
+### "What entire-rule types are available for building a Standard rule?"
+1. `list_standard_selection_rule_entire_rule_types` — no parameters required beyond `clientId` (a catalog: no rule id).
+2. Show the types' names (with their ids when asked). The available types are this tenant's data: always call the tool, never list types from general knowledge.
+
 ## Subtype filtering on list
 
 `list_selection_rules` accepts a `subType` argument:
@@ -123,7 +127,7 @@ When the user's prompt is a **count predicate** ("with counts > 0", "non-zero co
 Worked example — *"list audiences with counts > 0"* (a count predicate over a class noun → a potentially large set):
 
 1. `list_selection_rules` (NO `nameFilter` for a bare class noun; DO pass `nameFilter` when the user gave real name material like "MW"; NO `subType` unless the user said one) → `{id, name, subTypeName, …}` cards in list order.
-2. **Count up to the first 10 cards, then STOP.** `run_selection_rule_count(id, subTypeName)` for each (sequential, ~2s/job); apply the `> 0` predicate; present what passes.
+2. **Count up to the first 10 cards, then STOP.** `run_selection_rule_count(id)` for each **Standard** card (sequential, ~2s/job); a **Basic** card gets no job — it still uses one of the 10 rows, listed as "can't be counted here (Basic rule)". Apply the `> 0` predicate; present what passes.
 3. Close with the honest scope — *"Here are the rules with counts > 0 among the first 10 of M matching."* No "next page" offer.
 
 The general principle: ask *"is the user pointing at a record's name, or naming the object class they want enumerated?"* Class noun → no filter. Specific name material from the user → use `nameFilter`.

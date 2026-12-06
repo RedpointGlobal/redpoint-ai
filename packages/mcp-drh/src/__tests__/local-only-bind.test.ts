@@ -38,8 +38,8 @@ async function boot(env: Record<string, string>): Promise<{ port: number; log: (
     PATH: process.env.PATH ?? "",
     HOME: cwd,
     // Every contract key present (empty), so the root .env can fill none of them.
-    // (scripts/__tests__/binary-env.test.ts holds the contract to every env var
-    // src/ reads, so a new key joins this list or fails that test.)
+    // (the repo's scripts/__tests__/env-scopes.test.ts holds the key table to every
+    // env var the code reads, so a new key is classified or fails that test.)
     ...Object.fromEntries(BINARY_ENV_KEYS.map((k) => [k.key, ""])),
     DRH_MCP_HTTP_PORT: String(port),
     ...env,

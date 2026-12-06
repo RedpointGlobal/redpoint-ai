@@ -150,6 +150,24 @@ describe("repo skills/ directory", () => {
     }
   });
 
+  it("a tenant named in a request is never resolved through the cluster-admin client directory", async () => {
+    const { readFileSync } = await import("fs");
+    const foundation = readFileSync(join(SKILLS_DIR, "experts", "rpi-foundation-expert", "SKILL.md"), "utf8");
+    const clients = readFileSync(join(SKILLS_DIR, "rpi-clients", "SKILL.md"), "utf8");
+    // The router: the active tenant needs no step; another tenant is a set_active_tenant switch.
+    expect(foundation).toContain("if it is the conversation's active tenant (named at the top of this prompt), there is no tenant step");
+    expect(foundation).toContain("call `set_active_tenant` with the name as the user said it, then the operation with no `clientId`");
+    expect(foundation).toContain("**Never resolve a tenant name through the rpi-clients skill to scope an operation**");
+    // … while asking ABOUT a client (show me / its id / list all) stays a directory read, not a switch.
+    expect(foundation).toContain("**Asking about a client itself** (\"show me the client named Acme\", \"what's client Acme's id\", \"list all clients\") is a cluster-directory read, not a tenant switch: dispatch the rpi-clients skill.");
+    expect(foundation).not.toContain("resolve it to a UUID via the rpi-clients skill");
+    // The directory skill no longer offers itself as the way to scope a request.
+    expect(clients).not.toContain("### Setup / handoff to another skill");
+    expect(clients).not.toContain("first resolve Acme's `id` (UUID) via `get_client_by_name`");
+    expect(clients).toContain("User wants to work with audiences in tenant \"Acme\" → **not this skill.**");
+    expect(clients).toContain("### \"In tenant Acme, …\" (scoping another request)");
+  });
+
   it("rpi-domain-expert is a dispatched (dispatch:true), tool-less knowledge expert", async () => {
     const skills = await loadSkillsFromDirectory(SKILLS_DIR);
     const expert = skills.find((s) => s.name === "rpi-domain-expert");

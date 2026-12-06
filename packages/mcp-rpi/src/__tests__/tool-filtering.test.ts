@@ -3,11 +3,20 @@
  * Covers the pure filter function and a full round-trip via the real MCP
  * server (registers all tool domains, queries tools/list with various params).
  */
-import { describe, it, expect, beforeAll } from "bun:test";
+import { afterAll, describe, it, expect, beforeAll } from "bun:test";
 import { applyToolFilter } from "../tool-filter.js";
 import { createRPIMcpServer } from "../server.js";
 import type { RPIConfig } from "../config.js";
 import { RPIAuthService } from "../client/rpi-auth.js";
+
+// These tests assert the DEFAULT surface (write tools off): pin RPI_WRITE_TOOLS_ENABLED unset
+// for this file, so a shell or CI that sets it can't change what they check.
+const savedWriteFlag = process.env.RPI_WRITE_TOOLS_ENABLED;
+delete process.env.RPI_WRITE_TOOLS_ENABLED;
+afterAll(() => {
+  if (savedWriteFlag !== undefined) process.env.RPI_WRITE_TOOLS_ENABLED = savedWriteFlag;
+});
+
 
 // ---------------------------------------------------------------------------
 // applyToolFilter (pure function) — every permutation
@@ -152,12 +161,12 @@ describe("tools/list filtering via live server", () => {
   // authored + 29 hand-covered + 3 suppressed functional-dups) = 199 registered
   // (list_interaction_runs removed — its endpoint was unusable);
   // 5 hand writes are gated at construction, so tools/list — which the SDK filters
-  // on `enabled` — exposes 197 (44 hand reads + 153 generated). The mask is a no-op
+  // on `enabled` — exposes 198 (45 hand reads + 153 generated). The mask is a no-op
   // here (harness passes no instanceEndpoints). Explicit gate checks live in
   // write-enforcement.test.ts.
-  it("returns 197 enabled tools with no filter (5 write tools gated; +153 generated)", async () => {
+  it("returns 198 enabled tools with no filter (write tools gated; +153 generated; + resolve_count_target)", async () => {
     const result = await callToolsList();
-    expect(result.tools.length).toBe(197);
+    expect(result.tools.length).toBe(198);
   });
 
   it("returns 7 file-system tools when category=file-system (1 hand + 6 generated)", async () => {
@@ -241,9 +250,9 @@ describe("tools/list filtering via live server", () => {
     ]);
   });
 
-  it("returns only audience tools when category=audiences (run_audience_test_workflow gated)", async () => {
+  it("returns only audience tools when category=audiences (writes gated; + resolve_count_target)", async () => {
     const result = await callToolsList({ category: "audiences" });
-    expect(result.tools.length).toBe(12);
+    expect(result.tools.length).toBe(13);
     for (const t of result.tools) {
       expect(t._meta?.category).toBe("audiences");
     }
@@ -282,23 +291,23 @@ describe("tools/list filtering via live server", () => {
   // /authentication/user-client-list as hand-coverage and suppressed the overlay
   // tool. Nothing pinned it, so the drop was invisible until a live flow broke.
   // These guards make any future _meta/overlay change that removes a tool the
-  // clients depend on FAIL HERE, not in production. Add to LOAD_BEARING when a
-  // client's tool filter or routing starts depending
+  // skills/routing layer depends on FAIL HERE, not in production. Add to
+  // LOAD_BEARING when a skill's mcpToolFilter or a routing path starts depending
   // on a tool whose loss would be silent.
   // -------------------------------------------------------------------------
   const LOAD_BEARING = [
-    // a client's tenant steering lists accessible tenants with this. THE tool
-    // the regen dropped.
+    // foundation-expert tenant steering lists accessible tenants with
+    // this; rpi-admin exposes it. THE tool the regen dropped.
     "get_user_client_list",
     "verify_connection", // THE connection/auth check
-    "list_clients", // core client list
-    "list_interactions", // core interaction list
+    "list_clients", // core client list (rpi-clients)
+    "list_interactions", // rpi-interactions core
     "summarize_interaction_runs", // run summary
     "get_interaction_run_counts", // run-counts over time
-    "list_audiences", // core audience list
+    "list_audiences", // rpi-audiences core
   ];
 
-  it("exposes every load-bearing tool clients depend on", async () => {
+  it("exposes every load-bearing tool the skills/routing layer depends on", async () => {
     const present = new Set((await callToolsList()).tools.map((t) => t.name));
     const missing = LOAD_BEARING.filter((n) => !present.has(n));
     expect(missing).toEqual([]);
@@ -311,7 +320,7 @@ describe("tools/list filtering via live server", () => {
 
   it("advertises Java-compatible category discovery capabilities on the server", () => {
     // The McpServer stashes registered capabilities on the low-level Server
-    // instance as `_capabilities`. Clients that discover categories read
+    // instance as `_capabilities`. The v3 and RP_AI extractors both read
     // `tools.listTools.{supportsFiltering, availableCategories, filterParameter}`.
     const caps = (
       server.server as unknown as {
@@ -343,7 +352,7 @@ describe("tools/list filtering via live server", () => {
     // installToolFilter counts them, so gated writes are excluded.
     const audiences = categories.find((c) => c.name === "audiences");
     expect(audiences).toBeDefined();
-    expect(audiences!.estimatedToolCount).toBe(12); // 13 registered − 1 gated write
+    expect(audiences!.estimatedToolCount).toBe(13); // 13 reads (incl. resolve_count_target) enabled; every audience write gated
     expect(audiences!.description.length).toBeGreaterThan(0);
 
     const admin = categories.find((c) => c.name === "admin");

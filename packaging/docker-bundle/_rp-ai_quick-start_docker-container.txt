@@ -10,16 +10,11 @@ LAUNCH
       (Nothing to configure — credentials are already baked in.)
 
 VERIFY  (what success looks like)
-  The black terminal window lists all 4 services as running, then opens the app:
-
-    +----------+------------------+----------------------------+
-    | Service  | Address          | What it is                 |
-    +----------+------------------+----------------------------+
-    | server   | localhost:3000   | API / backend              |
-    | web      | localhost:3001   | the app - opens for you    |
-    | mcp-rpi  | localhost:3002   | RPI tool server            |
-    | mcp-drh  | localhost:3003   | Data Readiness Hub tools   |
-    +----------+------------------+----------------------------+
+  The black terminal window waits for the app and its RPI and DRH tool servers,
+  says RedpointAI is up, then opens the app
+  at localhost:3001 - the only published address. The server and the two MCP tool
+  servers run inside the unit and are never published (a client that wants an MCP
+  server directly runs the standalone server instead).
 
   Then the app's right-panel CONFIG tab shows:  Build Version == __VERSION__.
 
@@ -29,8 +24,7 @@ To stop: double-click stop_redpoint-ai.bat (your data is kept; re-run start to b
 ADVANCED — point at your own instance
 ------------------------------------------------------------------------
 Edit .env (in this folder): replace the RPI / DRH / LLM values with your own
-— see the "ADVANCED" block at the bottom of .env for exactly which keys —
-then re-run start_redpoint-ai.bat.
+(each key has a one-line comment), then re-run start_redpoint-ai.bat.
 
 If the double-click is blocked, open PowerShell in this folder and run:
     docker load -i rp-ai-images.tar   (first time only)

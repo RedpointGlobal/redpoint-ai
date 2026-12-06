@@ -35,7 +35,7 @@
  */
 
 import { mkdirSync, writeFileSync, existsSync, readFileSync, chmodSync } from "fs";
-import { parseScopedEnv, renderBinaryTemplate } from "../../../scripts/env-scopes";
+import { binaryVars, renderBinaryTemplate } from "../../../scripts/env-scopes";
 
 /** Normalize to CRLF for Windows batch files. Collapses \r?\n first, so re-running cannot
  *  double-convert an already-CRLF string. */
@@ -62,7 +62,6 @@ cd /d "%~dp0"
 title RPI MCP Server
 echo ========================================
 echo  RPI MCP Server
-echo  Port: 3002
 echo  Press Ctrl+C to stop.
 echo ========================================
 echo.
@@ -102,7 +101,6 @@ cd "$(dirname "$0")" || exit 1
 cat <<'BANNER'
 ========================================
  RPI MCP Server
- Port: 3002
  Press Ctrl+C to stop.
 ========================================
 BANNER
@@ -166,7 +164,7 @@ Quick start
      - RPI_OAUTH_CLIENT_ID
      - RPI_OAUTH_CLIENT_SECRET
      - RPI_DEFAULT_CLIENT_ID
-     - (optional) RPI_PROXY_USER / RPI_PROXY_PASS
+     - RPI_PROXY_USER / RPI_PROXY_PASS
 
 3. Launch the server:
 
@@ -185,7 +183,7 @@ ${
      curl http://localhost:3002/health
 
    A healthy server returns:
-     {"status":"ok","server":"rpi-mcp-server","transport":"http"}
+     {"status":"ok","server":"rpi-mcp-server", ...}
 
 
 Connecting an MCP client
@@ -204,8 +202,8 @@ Press Ctrl+C in the server's console window.
 Troubleshooting
 ---------------
 
-- "RPI_INTEGRATION_API_URL is required" — your \`.env\` is missing or the
-  file isn't in the same folder as the binary.
+- "DEGRADED MODE — RPI credentials missing: ..." — the named values are
+  missing from \`.env\`. Fill them in and relaunch.
 
 - "Address already in use" on port 3002 — another process is using that
   port. Set \`RPI_MCP_HTTP_PORT\` in \`.env\` to pick a different one.
@@ -218,13 +216,8 @@ Troubleshooting
   double-clicking the raw binary, so you can read the error. The
   launcher script handles this for you.
 
-- (macOS) "rp-rpi-mcp-... cannot be opened because it is from an
-  unidentified developer" — right-click the launcher → Open → Open.
-  This is one-time; macOS remembers your choice.
-
-- Binary identification: this folder ships \`${binaryName}\`. If you have
-  a different platform's binary, download the matching zip from the
-  releases page.
+- Binary identification: this folder ships \`${binaryName}\`. Another
+  platform needs that platform's zip.
 `;
 }
 
@@ -249,11 +242,11 @@ const quickStartContent = `RedpointAI — MCP Server Quick Start
 Two standalone MCP servers ship separately. Take one or both — they use
 different ports, so they can run at the same time.
 
-  Redpoint Interaction (RPI)   47 tools   localhost:3002
-  Data Readiness Hub  (DRH)    93 tools   localhost:3003
+  Redpoint Interaction (RPI)  198 tools   localhost:3002
+  Data Readiness Hub  (DRH)    57 tools   localhost:3003
 
 
-(1) Download the zip for your OS:
+(1) Get the zip for your OS:
 
     Windows x64    _rp-rpi_mcp-server_windows-x64_<version>.zip
                    _rp-drh_mcp-server_windows-x64_<version>.zip
@@ -283,7 +276,7 @@ different ports, so they can run at the same time.
 
     RPI    RPI_INTEGRATION_API_URL, RPI_OAUTH_CLIENT_ID,
            RPI_OAUTH_CLIENT_SECRET, RPI_DEFAULT_CLIENT_ID
-    DRH    DRH_API_URL, DRH_DEFAULT_CLIENT_ID,
+    DRH    DRH_API_URL, DRH_DEFAULT_CLIENT_ID, DRH_DEFAULT_DATABASE_ID,
            DRH_PROXY_USER, DRH_PROXY_PASS
 
     (The bundle ships keys only — no secrets — so this step is required.)
@@ -342,20 +335,20 @@ fill in the values for your environment, then restart the launcher:
 
     RPI    RPI_INTEGRATION_API_URL, RPI_OAUTH_CLIENT_ID,
            RPI_OAUTH_CLIENT_SECRET, RPI_DEFAULT_CLIENT_ID
-    DRH    DRH_API_URL, DRH_DEFAULT_CLIENT_ID,
+    DRH    DRH_API_URL, DRH_DEFAULT_CLIENT_ID, DRH_DEFAULT_DATABASE_ID,
            DRH_PROXY_USER, DRH_PROXY_PASS
 
 Once you fill in .env it holds real credentials — treat the folder as
 sensitive and do not repost it.
 `;
 
-// DERIVED from the committed root .env.example (the single source of truth for
-// scope tags + keys) via scripts/env-scopes.ts — no hand-maintained key list, so
+// DERIVED from the key table in scripts/env-scopes.ts (ENV_KEYS, the single source of
+// truth for scopes + keys) — no hand-maintained key list, so
 // this template can never drift from the root. It carries ONLY mcp-rpi's scoped
 // keys (AUTH_REQUIRED + RPI_*), secrets EMPTY: nothing secret ships in the zip
 // (decision B). The rep copies it to .env and fills in values.
 const envExampleContent = renderBinaryTemplate(
-  parseScopedEnv(readFileSync(join(repoRoot, ".env.example"), "utf8")).vars,
+  binaryVars(),
   "mcp-rpi",
   "RPI MCP Server",
 );

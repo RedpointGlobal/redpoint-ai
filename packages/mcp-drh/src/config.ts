@@ -3,9 +3,10 @@ import { z } from "zod";
 /**
  * DRH (Data Readiness Hub / OP-ServicesAPI) MCP server configuration.
  *
- * DRH's auth model: authentication is Keycloak `signon`/`signoff` (opaque token
- * in the `Authorization` header), and every tool call carries an `X-ClientId`
- * header.
+ * Mirrors the shape of packages/mcp-rpi/src/config.ts, adapted to DRH's auth
+ * model: authentication is Keycloak `signon`/`signoff` (opaque token in the
+ * `Authorization` header), and every tool call carries an `X-ClientId` header.
+ * `mcp-rpi` is intentionally not refactored into a shared lib (zero-diff).
  */
 export const DRHConfigSchema = z
   .object({
@@ -51,9 +52,11 @@ export type DRHConfig = z.infer<typeof DRHConfigSchema>;
 export function loadDrhConfigFromEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): DRHConfig | null {
-  // `DRH_API_URL`: DRH's API is the "OP-ServicesAPI", so the name is the generic
-  // DRH_API_URL. Env var names are ours; only the VALUES + wire behavior (Bearer)
-  // are dictated by the DRH backend.
+  // `DRH_API_URL` (not DRH_INTEGRATION_API_URL): RPI's var says "INTEGRATION"
+  // because that product is literally the "RPI Integration API"; DRH's is the
+  // "OP-ServicesAPI", so the honest name is the generic DRH_API_URL. Env var
+  // names are ours; only the VALUES + wire behavior (Bearer) are dictated by the
+  // DRH backend.
   if (!env.DRH_API_URL || !env.DRH_DEFAULT_CLIENT_ID) return null;
   const proxyEnabled = resolveProxyEnabled(env);
   return DRHConfigSchema.parse({
@@ -73,7 +76,7 @@ export function loadDrhConfigFromEnv(
 }
 
 /**
- * Resolve proxy-enabled state from env:
+ * Resolve proxy-enabled state from env (mirrors RPI):
  *   - DRH_PROXY_ENABLED=false → disabled (creds ignored)
  *   - DRH_PROXY_ENABLED=true  → enabled (requires creds, else error)
  *   - unset                   → enabled iff both DRH_PROXY_USER and DRH_PROXY_PASS are set

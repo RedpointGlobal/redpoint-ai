@@ -70,6 +70,77 @@ export async function fetchAccessibleClients(
   }
 }
 
+/** The MCP tool that lists the tenants of the RPI user an MCP connection runs as. */
+export const CLIENT_LIST_TOOL = "rpi__get_user_client_list";
+/** The bound on that lookup: past it, the tenants count as unlistable. */
+export const MCP_TENANT_LOOKUP_TIMEOUT_MS = 20_000;
+
+/**
+ * The caller's accessible tenants: as the caller when the request carries the
+ * caller's RPI token, else through the RPI MCP server's own get_user_client_list (no
+ * caller token: the server runs every call as its one RPI login). [] when they can't
+ * be listed — set_active_tenant then refuses the switch (fail closed, never guess).
+ */
+export async function listCallerTenants(
+  userToken: string | undefined,
+  targetUrl: string | undefined,
+  tools: () => Promise<Record<string, Tool>>,
+  timeoutMs: number = MCP_TENANT_LOOKUP_TIMEOUT_MS,
+): Promise<AccessibleClient[]> {
+  if (userToken) return fetchAccessibleClients(userToken, targetUrl);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<AccessibleClient[]>((resolve) => {
+    timer = setTimeout(() => resolve([]), timeoutMs);
+  });
+  try {
+    return await Promise.race([listViaMcp(tools), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function listViaMcp(tools: () => Promise<Record<string, Tool>>): Promise<AccessibleClient[]> {
+  try {
+    const listTool = (await tools())[CLIENT_LIST_TOOL];
+    if (!listTool?.execute) return [];
+    const result = (await listTool.execute({}, { toolCallId: "tenant-list", messages: [] })) as {
+      content?: Array<{ type?: string; text?: string }>;
+      isError?: boolean;
+    };
+    const text = result?.content?.find((p) => p?.type === "text")?.text ?? "";
+    if (result?.isError || !text) return [];
+    const body = JSON.parse(text) as UserClientListResponse;
+    return (body.clients ?? [])
+      .filter((c): c is { id: string; name: string } => !!c?.id && !!c?.name)
+      .map((c) => ({ id: c.id, name: c.name }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The router-context line naming the conversation's active tenant, added per turn
+ * (like the date preamble), so a question that names the active tenant is answered in
+ * it directly instead of being "resolved" first. The name is RPI's; line breaks in it
+ * are flattened so it stays one line.
+ */
+export function activeTenantPreamble(client: AccessibleClient): string {
+  const name = client.name.replace(/\s+/g, " ").trim();
+  return (
+    `Active RPI tenant: ${name}. Every RPI call in this conversation is already scoped to it — the server sends its client id. ` +
+    `A question that names this tenant ("… in the ${name} client") needs no tenant step — do not call set_active_tenant for it; call the operation with no clientId.`
+  );
+}
+
+/**
+ * The active-tenant line a tenant-taking SUB-AGENT is told (its clientId preamble's case 3 reads
+ * it): a request naming this tenant runs as-is, with no clientId and no tenant step.
+ */
+export function activeTenantSubAgentLine(client: AccessibleClient): string {
+  const name = client.name.replace(/\s+/g, " ").trim();
+  return `Active RPI tenant: ${name}. Every RPI call is already scoped to it — the server sends its client id; a request naming this tenant needs no clientId.`;
+}
+
 export type TenantResolution =
   | { status: "ok"; client: AccessibleClient }
   | { status: "ambiguous"; matches: AccessibleClient[] }
@@ -178,7 +249,7 @@ export interface TenantSwitchDeps {
    * SUBSEQUENT RPI tool calls in the SAME turn (not just the next turn's store
    * read). Optional; omit when only the persisted store matters.
    */
-  onSwitch?: (clientId: string) => void;
+  onSwitch?: (clientId: string, name: string) => void;
 }
 
 function formatList(clients: AccessibleClient[]): string {
@@ -231,7 +302,7 @@ export function createTenantSwitchTool(deps: TenantSwitchDeps): Tool {
       await setActiveClient(deps.conversationId, deps.userId, deps.workspaceId, res.client);
       // Apply mid-turn: update the in-request active-client holder so subsequent
       // RPI tool calls in THIS same turn already target the switched tenant.
-      deps.onSwitch?.(res.client.id);
+      deps.onSwitch?.(res.client.id, res.client.name);
       return `Switched this conversation's active tenant to ${res.client.name}. Subsequent RPI operations target this tenant AUTOMATICALLY (the server injects its X-ClientID) — do NOT pass the tenant name or a clientId into any further tool call; just call the operation directly. This stays in effect until you switch again.`;
     },
   });

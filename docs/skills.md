@@ -25,7 +25,7 @@ mcpToolFilter:
   - get_audience_by_name
   - get_audience_metadata
   - list_audience_definitions
-  - run_audience_test_workflow
+  - get_audience_workflow_results
 maxSteps: 15
 tags: [audiences, operations]
 ---
@@ -37,7 +37,7 @@ You are an audience operations specialist...
 ## What You Can Do
 - List and inspect audiences and their definitions
 - Read audience metadata
-- Run the audience test-workflow lifecycle and read its results
+- Read an audience's test-workflow results
 
 ## Guidelines
 - Confirm write operations with the user
@@ -49,9 +49,9 @@ You are an audience operations specialist...
 | Field | Required | Description |
 |-------|----------|-------------|
 | `name` | Yes | Unique skill identifier |
-| `title` | No | Display name |
+| `title` | Yes | Display name (a SKILL.md without it is skipped at load) |
 | `description` | Yes | Short description shown in the skill catalog |
-| `type` | No | `action`, `expert`, or `hybrid` (default: `action`) |
+| `type` | No | `action`, `expert`, or `hybrid`; when absent: no `mcpToolFilter` → `expert`, a filter and a body over 200 characters → `hybrid`, else `action` |
 | `mcpToolFilter` | No | Array of MCP tool names this skill can access |
 | `maxSteps` | No | Max tool-call steps for the sub-agent (default: 10, max: 50) |
 | `tags` | No | Categorization tags |
@@ -89,9 +89,9 @@ User: "List my audiences"
   <- Router relays to user
 ```
 
-If a workspace has only expert skills, no `execute_skill` tool is added at all -- the knowledge is already in the prompt.
+If a workspace has only inlined expert skills (none with `dispatch: true`), no `execute_skill` tool is added at all -- the knowledge is already in the prompt.
 
-**Why?** Without the router, every request would carry the full tool surface (the RPI MCP server alone lists 197 tools). The skill catalog reduces this to ~500 tokens while maintaining full tool access through sub-agents. Inlining expert knowledge eliminates unnecessary tool-call round trips for knowledge questions.
+**Why?** Without the router, every request would carry the full tool surface (the RPI MCP server alone lists 198 tools). The skill catalog reduces this to ~500 tokens while maintaining full tool access through sub-agents. Inlining expert knowledge eliminates unnecessary tool-call round trips for knowledge questions.
 
 ## Expert roster & current wiring
 
@@ -103,7 +103,7 @@ Inlining is deliberately reserved for the one cross-cutting expert. Each inlined
 
 1. Refine its `skills/experts/<name>/SKILL.md` body.
 2. Add its name to the workspace `config.skills` array — in `seed.ts` for the seeded default, or the workspace's DB-row config for a single workspace.
-3. Budget for it: each inlined expert adds roughly 1.5–2k prompt tokens. Stay under the deployment's per-request TPM ceiling — a less-contended deployment (e.g. `gpt-4.1`'s 100K bucket) comfortably fits several; see [providers](providers.md).
+3. Budget for it: each inlined expert adds roughly 1.5–2k prompt tokens. Stay under your deployment's tokens-per-minute quota — a less busy deployment fits several; see [providers](providers.md).
 4. Restart the server — skills load at startup.
 
 ## Directory Structure
@@ -127,6 +127,7 @@ skills/
    ```markdown
    ---
    name: my-custom-skill
+   title: My Custom Skill
    description: Custom skill for my specific use case
    type: action
    mcpToolFilter:
@@ -141,7 +142,7 @@ skills/
 
 3. Restart the server -- skills are loaded on startup from the `skills/` directory
 
-4. Add the skill name to a workspace's `skills` array to enable it
+4. Add the skill name to its workspace's `skills` list in the seed (`apps/server/src/store/seed.ts`) to enable it
 
 ## Skill Loading
 

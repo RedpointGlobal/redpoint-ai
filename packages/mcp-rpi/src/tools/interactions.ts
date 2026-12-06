@@ -63,7 +63,8 @@ type ReportSearchResults =
 // TIMEOUT INVARIANT (do not break): this tool poll budget must be the
 // SMALLEST of the three timeouts in the path so a too-long job fails as a
 // CLEAN tool-timeout error, not a transport socket/abort kill:
-//   this 220s  <  the MCP client's transport timeout (240s is typical)  <  this
+//   this 220s  <  the MCP client's transport 240s (the RedpointAI orchestrator's
+//   apps/server/src/mcp/patched-transport.ts, on the headless line)  <  this
 //   server's Bun.serve idleTimeout 255s (Bun's hard ceiling — the binding constraint).
 // Was 300 ("matches Java RPI-MCPServer 5 min"): that EXCEEDED both transport
 // timeouts, so a long poll was killed by the transport (silent socket death)

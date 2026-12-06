@@ -31,11 +31,8 @@ import type { TelemetryEvent } from "@redpoint-ai/shared";
 // Value import, so it must resolve at RUNTIME. tests/ is not a workspace
 // package, so the "@redpoint-ai/shared" alias does not resolve from here — the
 // type-only import above is erased before that matters, which is why it looked
-// fine. Use the relative path, matching the packages/mcp-rpi imports below.
+// fine. Use the relative path.
 import { WORKSPACE_NAMES } from "../../packages/shared/src/index.js";
-import { RPIApiClient } from "../../packages/mcp-rpi/src/client/rpi-api.js";
-import { RPIAuthService } from "../../packages/mcp-rpi/src/client/rpi-auth.js";
-import { searchFileInfos } from "../../packages/mcp-rpi/src/client/search.js";
 
 const BASE_URL =
   process.env.ACCURACY_EVALUATION_BASE_URL || "http://localhost:3000";
@@ -54,6 +51,12 @@ let _workspaceId = "";
 // change) instead of drifting against a stale env var. Empty → probe falls back
 // to AZURE_OPENAI_DEPLOYMENT_ID.
 let _workspaceDeployment = "";
+// "<provider> <model> (deployment <id>)" of the resolved workspace — printed in the run summary.
+let _workspaceModel = "";
+
+export function getWorkspaceModel(): string {
+  return _workspaceModel;
+}
 
 /**
  * Gate split (2026-06-01): skip ONLY when the eval isn't requested. A requested-
@@ -127,6 +130,9 @@ export async function resolveWorkspaceId(): Promise<string> {
     const cfg = match.config ? JSON.parse(match.config) : undefined;
     const dep = cfg?.provider?.azureDeployment;
     if (typeof dep === "string" && dep) _workspaceDeployment = dep;
+    const p = cfg?.provider;
+    if (p?.type || p?.model)
+      _workspaceModel = `${p.type ?? "?"} ${p.model ?? "?"}${dep ? ` (deployment ${dep})` : ""}`;
   } catch {
     /* leave empty → probeAzureQuota falls back to AZURE_OPENAI_DEPLOYMENT_ID */
   }
@@ -399,11 +405,21 @@ export type ChainCacheKey =
   | "clients"
   | "audiences"
   | "interactions"
-  | "selectionRules";
+  | "selectionRules"
+  | "drhDatabases"
+  | "drhSources"
+  | "drhFeeds"
+  | "drhSubjectAreas";
 
 export interface ChainCacheEntry {
   /** First record's display name, or null if the workspace has no records of this type. */
   name: string | null;
+  /**
+   * That record's id, as a string (DRH ids are numbers on the wire). The DRH chains
+   * match it: DRH has no by-name tools, so a correct chain resolves the name to the id
+   * through a list call and passes the id.
+   */
+  id?: string | null;
   /** Why this key's record couldn't be fetched (its chain scenario fails with it; the others still run). */
   error?: string;
 }
@@ -420,103 +436,142 @@ const _chainCache: Partial<Record<ChainCacheKey, ChainCacheEntry>> = {};
 // failure (parser captured trailing colon `"ABC Campaign - Boston Men 6:"`)
 // was exactly that failure mode.
 //
-// Direct-RPI path eliminates the coupling at its source: call RPI's REST API
-// via the existing `RPIApiClient` + `searchFileInfos` infrastructure shared
-// with `packages/mcp-rpi/src/__tests__/integration/tools-*.integration.test.ts`,
-// read structured JSON. Zero markdown, zero LLM coupling, future shape
-// changes are caught by typed schema instead of regex drift.
-//
-// Cross-repo parity: terminal does this via `setupAgent().discoveredTools[
-// toolName].execute()`; RP_AI does it via `RPIApiClient` — same architectural
-// principle (structured data path), different implementation per existing
-// repo infrastructure. Neither repo invents new plumbing.
+// Direct structured path, through the RUNNING RPI MCP server (the eval's sidecar,
+// at the workspace's MCP URL): its list tools return the RPI response as JSON
+// (`{ results: [{ id, name, … }] }`), so the scenario seeds read structured data
+// with no LLM and no markdown in the loop. This line keeps no copy of the server's
+// code — it runs the in-repo server (packages/mcp-rpi) and talks to
+// it over MCP like any other client. Cross-repo parity: the terminal does this via
+// `setupAgent().discoveredTools[toolName].execute()` — same structured-data principle.
 // ---------------------------------------------------------------------------
 
-let _rpiClient: RPIApiClient | null = null;
-let _rpiAuthService: RPIAuthService | null = null;
+// The MCP SDK is an apps/server dependency (tests/ is not a workspace package).
+const SDK = "../../apps/server/node_modules/@modelcontextprotocol/sdk/dist/esm";
+type McpToolClient = { callTool(req: { name: string; arguments: Record<string, unknown> }): Promise<unknown>; close(): Promise<void> };
+type SeedServer = "rpi" | "drh";
+const _mcp: Partial<Record<SeedServer, McpToolClient>> = {};
 
-function getRPIClient(): RPIApiClient {
-  if (_rpiClient) return _rpiClient;
-  const required = [
-    "RPI_INTEGRATION_API_URL",
-    "RPI_OAUTH_CLIENT_ID",
-    "RPI_OAUTH_CLIENT_SECRET",
-    "RPI_DEFAULT_CLIENT_ID",
-  ];
+/** The RPI MCP URL the server's workspace uses (the same default and override). */
+const RPI_MCP_URL = process.env.SEED_RPI_MCP_URL || "http://localhost:3002/mcp";
+/** The DRH MCP URL the Data Readiness Hub workspace uses (the seed's default and override). */
+const DRH_MCP_URL = process.env.DRH_MCP_URL || "http://localhost:3003/mcp";
+
+/**
+ * The proxy user's RPI token (password grant at /connect/token, as the server's own
+ * proxy login does), so the cache reads as the service account whether the sidecar
+ * runs in token mode (it requires a Bearer) or env-credential mode (it ignores one).
+ */
+async function proxyToken(): Promise<string> {
+  const required = ["RPI_INTEGRATION_API_URL", "RPI_OAUTH_CLIENT_ID", "RPI_OAUTH_CLIENT_SECRET", "RPI_PROXY_USER", "RPI_PROXY_PASS"];
   const missing = required.filter((k) => !process.env[k]);
-  if (missing.length > 0) {
-    throw new Error(
-      `chain cache: RPIApiClient setup missing env vars: ${missing.join(", ")}`,
-    );
-  }
-  _rpiAuthService = new RPIAuthService(
-    process.env.RPI_INTEGRATION_API_URL!,
-    process.env.RPI_OAUTH_CLIENT_ID!,
-    process.env.RPI_OAUTH_CLIENT_SECRET!,
-    process.env.RPI_PROXY_USER,
-    process.env.RPI_PROXY_PASS,
-  );
-  _rpiClient = new RPIApiClient(
-    process.env.RPI_INTEGRATION_API_URL!,
-    _rpiAuthService,
-    process.env.RPI_DEFAULT_CLIENT_ID!,
-  );
-  return _rpiClient;
+  if (missing.length > 0) throw new Error(`chain cache: missing env vars: ${missing.join(", ")}`);
+  // The root URL without a trailing slash, as the MCP server normalizes it (a trailing
+  // slash would make `//connect/token`, which RPI refuses).
+  const base = process.env.RPI_INTEGRATION_API_URL!.replace(/\/+$/, "");
+  const res = await fetch(`${base}/connect/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "password",
+      username: process.env.RPI_PROXY_USER!,
+      password: process.env.RPI_PROXY_PASS!,
+      client_id: process.env.RPI_OAUTH_CLIENT_ID!,
+      client_secret: process.env.RPI_OAUTH_CLIENT_SECRET!,
+    }),
+  });
+  if (!res.ok) throw new Error(`chain cache: the proxy user's RPI token request failed: ${res.status}`);
+  return ((await res.json()) as { access_token: string }).access_token;
 }
 
-// Mint a proxy-user token for direct RPI calls. The raw RPIApiClient fail-closes
-// on an undefined token (proxy fallback lives in the tool-auth wrapper, not the
-// client), so test-side direct calls must pass an explicit token.
-async function getProxyToken(): Promise<string> {
-  getRPIClient(); // ensures _rpiAuthService is built
-  return _rpiAuthService!.getProxyToken();
+async function getMcpClient(server: SeedServer): Promise<McpToolClient> {
+  const open = _mcp[server];
+  if (open) return open;
+  const { Client } = await import(`${SDK}/client/index.js`);
+  const { StreamableHTTPClientTransport } = await import(`${SDK}/client/streamableHttp.js`);
+  const client = new Client({ name: "eval-chain-cache", version: "0" });
+  // The DRH server always runs on its own account (no caller token); the RPI one may require the proxy user's.
+  const transport =
+    server === "drh"
+      ? new StreamableHTTPClientTransport(new URL(DRH_MCP_URL))
+      : new StreamableHTTPClientTransport(new URL(RPI_MCP_URL), { requestInit: { headers: { Authorization: `Bearer ${await proxyToken()}` } } });
+  await client.connect(transport);
+  _mcp[server] = client as unknown as McpToolClient;
+  return _mcp[server]!;
 }
 
-const FILE_TYPE_BY_KEY: Record<
-  Exclude<ChainCacheKey, "clients">,
-  string
-> = {
-  audiences: "Audience",
-  interactions: "Interaction",
-  selectionRules: "Selection Rule",
+/**
+ * The list tool each key seeds from. Clients come from the caller's OWN tenants
+ * (get_user_client_list, which any user may call) — the cluster-wide list_clients is a
+ * cluster-admin read, and the eval may run as a non-admin login.
+ */
+const LIST_TOOL_BY_KEY: Record<ChainCacheKey, string> = {
+  clients: "get_user_client_list",
+  audiences: "list_audiences",
+  interactions: "list_interactions",
+  selectionRules: "list_selection_rules",
+  drhDatabases: "drh_list_databases",
+  drhSources: "drh_list_sources",
+  drhFeeds: "drh_list_feeds",
+  drhSubjectAreas: "drh_list_subject_areas",
 };
 
 /**
- * Fetch the first {id, name} record for a cacheKey directly from RPI.
- * Returns `null` if zero records of that type exist (workspace-empty path).
+ * How each DRH list names its records. The DRH lists answer a bare JSON array, each
+ * record keyed by its own id field; a subject area has no `name` — its file name
+ * (`subjectAreaFile`) is the unique handle (its `modelName` repeats).
  */
-async function fetchFirstRecord(
-  key: ChainCacheKey,
-): Promise<ChainCacheEntry> {
-  const apiClient = getRPIClient();
-  // The raw client fail-closes on a missing token — pass the service-account token.
-  const token = await getProxyToken();
-  if (key === "clients") {
-    // The caller's OWN tenants (any user may read them); the cluster-wide client
-    // list is a cluster-admin read, and the eval may run as a non-admin login.
-    const res = await apiClient.get<{
-      clients?: Array<{ id?: string | null; name?: string | null }>;
-    }>(token, "/authentication/user-client-list");
-    const first = (res?.clients ?? []).find(
-      (x) => !!x?.id && !!x?.name,
-    );
-    return { name: first?.name ?? null };
+const DRH_RECORD_FIELDS: Partial<Record<ChainCacheKey, { id: string; name: string }>> = {
+  drhDatabases: { id: "databaseId", name: "name" },
+  drhSources: { id: "sourceId", name: "name" },
+  drhFeeds: { id: "feedId", name: "name" },
+  drhSubjectAreas: { id: "subjectAreaId", name: "subjectAreaFile" },
+};
+
+type SeedRecord = Record<string, unknown>;
+
+/**
+ * Fetch the first {id, name} record for a cacheKey through the server's list tool
+ * (in the deployment's default tenant, RPI_DEFAULT_CLIENT_ID).
+ * Returns `{ name: null }` if zero records of that type exist (workspace-empty path).
+ */
+async function fetchFirstRecord(key: ChainCacheKey): Promise<ChainCacheEntry> {
+  const drh = DRH_RECORD_FIELDS[key];
+  if (drh) {
+    const res = (await (await getMcpClient("drh")).callTool({ name: LIST_TOOL_BY_KEY[key], arguments: {} })) as {
+      isError?: boolean;
+      content?: Array<{ type: string; text?: string }>;
+    };
+    const text = res.content?.[0]?.text ?? "";
+    if (res.isError) throw new Error(`chain cache: ${LIST_TOOL_BY_KEY[key]} failed: ${text.slice(0, 200)}`);
+    // The DRH lists come back in no stable order, so the seed is the live record with
+    // the LOWEST id — the same record every run while it exists.
+    const live = (JSON.parse(text) as SeedRecord[]).filter((x) => x?.deleted !== true && x?.[drh.id] != null && typeof x?.[drh.name] === "string" && x[drh.name] !== "");
+    const byId = (a: SeedRecord, b: SeedRecord) => {
+      const [x, y] = [a[drh.id], b[drh.id]];
+      return typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
+    };
+    const first = live.sort(byId)[0];
+    return first ? { name: first[drh.name] as string, id: String(first[drh.id]) } : { name: null, id: null };
   }
-  const res = await searchFileInfos<{
-    results?: Array<{ id?: string | null; name?: string | null }>;
-  }>(apiClient, token, {
-    fileTypes: [FILE_TYPE_BY_KEY[key]],
-    pageSize: 5,
-  });
-  const first = (res?.results ?? []).find(
-    (x) => !!x?.id && !!x?.name,
-  );
-  return { name: first?.name ?? null };
+  const client = await getMcpClient("rpi");
+  const tenant = process.env.RPI_DEFAULT_CLIENT_ID ? { clientId: process.env.RPI_DEFAULT_CLIENT_ID } : {};
+  // The caller's tenant list takes no paging and no tenant; the record lists page in the default tenant.
+  const args = key === "clients" ? {} : { pageSize: 5, ...tenant };
+  const res = (await client.callTool({ name: LIST_TOOL_BY_KEY[key], arguments: args })) as {
+    isError?: boolean;
+    content?: Array<{ type: string; text?: string }>;
+  };
+  const text = res.content?.[0]?.text ?? "";
+  if (res.isError) throw new Error(`chain cache: ${LIST_TOOL_BY_KEY[key]} failed: ${text.slice(0, 200)}`);
+  const body = JSON.parse(text) as { results?: Array<{ id?: string | null; name?: string | null }>; clients?: Array<{ id?: string | null; name?: string | null }> };
+  // The list tools answer { results }; the caller's tenants come as { clients }.
+  const first = (body.results ?? body.clients ?? []).find((x) => !!x?.id && !!x?.name);
+  return { name: first?.name ?? null, id: first?.id ?? null };
 }
 
 /**
  * Build cache entries for the listed keys. Idempotent — already-built keys
- * are skipped on re-call. Hits RPI's REST API directly per cacheKey;
+ * are skipped on re-call. Calls the running server's list tool per cacheKey;
  * structured JSON read instead of markdown scraping (eliminates LLM-coupling
  * drift class observed on 2026-05-30).
  */
@@ -529,6 +584,41 @@ export async function buildChainCache(keys: ChainCacheKey[]): Promise<void> {
     } catch (err) {
       _chainCache[key] = { name: null, error: err instanceof Error ? err.message : String(err) };
     }
+  }
+}
+
+/**
+ * Resolve the count scenario's fixture (scenarios.ts, COUNT_FIXTURE_KEY): the Standard
+ * selection rule whose name is EXACTLY the setting's value, in the default tenant. Never
+ * throws — an unset setting, no exact Standard match or a failed lookup is recorded as the
+ * scenario's precondition failure, naming the setting.
+ */
+export async function resolveCountFixture(): Promise<void> {
+  const { COUNT_FIXTURE_KEY: key, COUNT_FIXTURE_NAME: name, countFixture } = await import("./scenarios.js");
+  countFixture.id = null;
+  countFixture.error = null;
+  if (!name) {
+    countFixture.error = `${key} is not set: name a Standard selection rule in your tenant (on the command line) for the count scenario`;
+    return;
+  }
+  try {
+    const tenant = process.env.RPI_DEFAULT_CLIENT_ID ? { clientId: process.env.RPI_DEFAULT_CLIENT_ID } : {};
+    const res = (await (await getMcpClient("rpi")).callTool({
+      name: "list_selection_rules",
+      arguments: { nameFilter: name, pageSize: 50, ...tenant },
+    })) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
+    const text = res.content?.[0]?.text ?? "";
+    if (res.isError) throw new Error(`list_selection_rules failed: ${text.slice(0, 200)}`);
+    const rules = (JSON.parse(text) as { results?: Array<{ id?: string; name?: string; subTypeName?: string }> }).results ?? [];
+    const exact = rules.filter((r) => r.name === name && !!r.id);
+    const standard = exact.filter((r) => /standard/i.test(r.subTypeName ?? ""));
+    if (standard.length === 1) countFixture.id = standard[0].id!;
+    else if (standard.length > 1) countFixture.error = `${key}: ${standard.length} Standard selection rules are named exactly that; name a unique one`;
+    else countFixture.error = exact.length
+      ? `${key}: the rule named exactly that is not a Standard rule (a Basic rule can't be counted)`
+      : `${key}: no selection rule is named exactly that in the default tenant`;
+  } catch (err) {
+    countFixture.error = `${key}: the lookup failed: ${err instanceof Error ? err.message : String(err)}`;
   }
 }
 
@@ -545,6 +635,10 @@ export function getChainCache(key: ChainCacheKey): ChainCacheEntry {
 export function clearChainCache(): void {
   for (const k of Object.keys(_chainCache) as ChainCacheKey[]) {
     delete _chainCache[k];
+  }
+  for (const server of Object.keys(_mcp) as SeedServer[]) {
+    void _mcp[server]?.close();
+    delete _mcp[server];
   }
 }
 

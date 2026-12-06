@@ -50,7 +50,7 @@ export function registerUiDashboardTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, objectType, excludeObjectType, pageNumber, pageSize, clientId }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(
           await get(
             `/api-op/v1/databases/${dbId}/activities`,
@@ -75,7 +75,7 @@ export function registerUiDashboardTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, clientId }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(await get(`/api-op/v1/databases/${dbId}/cdp/summary`, {}, clientId, extra));
       } catch (e) {
         return errorContent("Error getting CDP summary", e);
@@ -93,7 +93,7 @@ export function registerUiDashboardTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, clientId }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(await get(`/api-op/v1/databases/${dbId}/summary`, {}, clientId, extra));
       } catch (e) {
         return errorContent("Error getting database summary", e);
@@ -115,7 +115,7 @@ export function registerUiDashboardTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, sourceId, clientId }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(await get(`/api-op/v1/databases/${dbId}/feeds`, { sourceId }, clientId, extra));
       } catch (e) {
         return errorContent("Error listing database feeds", e);
@@ -144,7 +144,7 @@ export function registerUiDashboardTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, clientId, ...q }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(await get(`/api-op/v1/databases/${dbId}/feeds-page`, q, clientId, extra));
       } catch (e) {
         return errorContent("Error listing database feeds (paged)", e);
@@ -166,7 +166,7 @@ export function registerUiDashboardTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, sourceId, clientId }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(
           await get(`/api-op/v1/databases/${dbId}/feeds/summary`, { "source-id": sourceId }, clientId, extra),
         );
@@ -191,7 +191,7 @@ export function registerUiDashboardTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, feedId, feedRunId, clientId }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(
           await get(`/api-op/v1/databases/${dbId}/feeds/${feedId}`, { feedRunId }, clientId, extra),
         );
@@ -217,7 +217,7 @@ export function registerUiDashboardTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, feedId, versionNumber, feedRunId, clientId }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(
           await get(
             `/api-op/v1/databases/${dbId}/feeds/${feedId}/${versionNumber}`,
@@ -251,7 +251,7 @@ export function registerUiDashboardTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, clientId, ...q }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(await get(`/api-op/v1/databases/${dbId}/match-runs`, q, clientId, extra));
       } catch (e) {
         return errorContent("Error listing database match runs", e);
@@ -275,7 +275,7 @@ export function registerUiDashboardTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, clientId, ...q }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(
           await get(`/api-op/v1/databases/${dbId}/match-runs/consolidation-rate`, q, clientId, extra),
         );
@@ -302,7 +302,7 @@ export function registerUiDashboardTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, clientId, ...q }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(await get(`/api-op/v1/databases/${dbId}/rpi-sync-runs`, q, clientId, extra));
       } catch (e) {
         return errorContent("Error listing database RPI sync runs", e);
@@ -330,7 +330,7 @@ export function registerUiDashboardTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, clientId, ...q }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(await get(`/api-op/v1/databases/${dbId}/sources`, q, clientId, extra));
       } catch (e) {
         return errorContent("Error listing database sources", e);
@@ -352,7 +352,7 @@ export function registerUiDashboardTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, sourceId, clientId }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(
           await get(`/api-op/v1/databases/${dbId}/sources/${sourceId}`, {}, clientId, extra),
         );

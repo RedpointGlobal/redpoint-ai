@@ -10,7 +10,7 @@
  * "Proxy user is not configured" because we wired the auth service without
  * proxy creds. Any silent regression surfaces as a loud test failure.
  *
- * The runnable example at examples/agent-auth-flow.ts is a
+ * The runnable example at packages/mcp-rpi/examples/agent-auth-flow.ts is a
  * pedagogical sibling, not the source under test — both exercise the same
  * wire protocol independently. Pinning the test to the production service
  * (RPIAuthService) keeps the example self-contained / copy-pasteable without

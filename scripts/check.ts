@@ -5,9 +5,9 @@
  * Runs a small set of high-value invariants against the current install
  * and reports pass/fail per check. Exit 0 if all pass, 1 if any fail.
  *
- * Pass --running to also curl the three health endpoints (server :3000,
- * web :3001, mcp-rpi :3002) — useful after `docker compose up` or
- * `bun run dev` to verify the live stack is actually serving.
+ * Pass --running to also curl the four health endpoints `bun run dev` serves
+ * (server :3000, web :3001, mcp-rpi :3002, mcp-drh :3003: LIVE_ENDPOINTS in
+ * scripts/check-env.ts) to verify the live stack is actually serving.
  *
  * History: this script was added after a Docker smoke test surfaced a
  * latent bug where `bunx drizzle-kit push` fails inside Bun (better-sqlite3
@@ -18,6 +18,7 @@
  */
 
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
+import { envGaps, LIVE_ENDPOINTS, LIVE_PROBE_TIMEOUT_MS } from "./check-env.js";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -219,42 +220,13 @@ if (!existsSync(envPath)) {
     const m = line.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*)$/);
     if (m) declared.set(m[1], m[2].trim());
   }
-  // Vars that meaningfully change behavior if blank
-  const interesting = [
-    "ANTHROPIC_API_KEY",
-    "OPENAI_API_KEY",
-    "AZURE_OPENAI_API_KEY",
-    "AZURE_OPENAI_RESOURCE_NAME",
-    "AUTH_SECRET",
-    "RPI_INTEGRATION_API_URL",
-    "RPI_OAUTH_CLIENT_ID",
-    "RPI_OAUTH_CLIENT_SECRET",
-    "RPI_DEFAULT_CLIENT_ID",
-  ];
-  // A var copied straight from .env.example (e.g. `sk-ant-...`,
-  // `your-oauth-client-id`, `changeme-...`, `<user>`) is non-empty but
-  // effectively unset — treat it as blank so a verbatim .env.example copy
-  // doesn't pass silently.
-  const isPlaceholder = (v: string): boolean => {
-    const t = v.trim();
-    return (
-      t.endsWith("...") ||
-      t.startsWith("your-") ||
-      t.startsWith("changeme-") ||
-      (t.startsWith("<") && t.endsWith(">"))
-    );
-  };
-  const blank = interesting.filter((k) => {
-    const v = declared.get(k);
-    return !v || isPlaceholder(v);
-  });
+  const blank = envGaps(declared);
   if (blank.length === 0) {
     pass(`.env present, all common vars filled in (${declared.size} declarations)`);
   } else {
     warn(
       `.env present but unset/blank/placeholder: ${blank.join(", ")}. ` +
-        `LLM provider keys (ANTHROPIC_API_KEY / OPENAI_API_KEY / AZURE_*) are ` +
-        `needed for chat. RPI_* vars are needed for RPI tools — without them ` +
+        `An LLM provider is needed for chat. RPI_* vars are needed for RPI tools — without them ` +
         `the MCP server runs in DEGRADED mode (server + web still work).`,
     );
   }
@@ -297,14 +269,9 @@ if (!existsSync(envPath)) {
 // ---------------------------------------------------------------------------
 
 if (flagRunning) {
-  const endpoints: Array<[string, string]> = [
-    ["server", "http://localhost:3000/api/v1/health"],
-    ["web", "http://localhost:3001/"],
-    ["mcp-rpi", "http://localhost:3002/health"],
-  ];
-  for (const [name, url] of endpoints) {
+  for (const [name, url] of LIVE_ENDPOINTS) {
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(2000) });
+      const res = await fetch(url, { signal: AbortSignal.timeout(LIVE_PROBE_TIMEOUT_MS) });
       if (res.ok) {
         pass(`${name.padEnd(8)} ${url} → HTTP ${res.status}`);
       } else {
@@ -316,7 +283,7 @@ if (flagRunning) {
   }
 } else {
   console.log(
-    "  \x1b[90m?\x1b[0m Live-stack health checks skipped — pass --running to enable after `docker compose up` or `bun run dev`",
+    "  \x1b[90m?\x1b[0m Live-stack health checks skipped — pass --running to enable after `bun run dev`",
   );
 }
 

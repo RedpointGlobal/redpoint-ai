@@ -8,6 +8,9 @@
 
 import { safeErrorDetail } from "./http-error.js";
 
+/** The anonymous login-settings read at boot is bounded by this (ms). */
+export const LOGIN_SETTINGS_TIMEOUT_MS = 10_000;
+
 export interface TokenResponse {
   access_token: string;
   token_type: string;
@@ -286,13 +289,28 @@ export class RPIAuthService {
   }
 
   /**
-   * Fetch available login settings from the RPI instance (no auth required).
+   * Fetch available login settings from the RPI instance — ANONYMOUSLY (no
+   * Authorization header, no cookie: RPI's cluster-admin filter on this controller
+   * only refuses an authenticated non-admin, so an anonymous read is the one that
+   * always answers). Bounded (LOGIN_SETTINGS_TIMEOUT_MS): the boot awaits it before
+   * the server listens, so a stalled RPI must not hang the start.
    * RPI wraps the array in a `{ settings: [...] }` envelope; we unwrap it here.
    */
   async getLoginSettings(): Promise<LoginSetting[]> {
-    const response = await fetch(
-      `${this.baseUrl}/api/v2/authentication/login-settings`,
-    );
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}/api/v2/authentication/login-settings`, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(LOGIN_SETTINGS_TIMEOUT_MS),
+      });
+    } catch (error) {
+      const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+      throw new Error(
+        timedOut
+          ? `login settings timed out after ${LOGIN_SETTINGS_TIMEOUT_MS / 1000}s`
+          : `login settings unreachable (${error instanceof Error ? error.message : String(error)})`,
+      );
+    }
     if (!response.ok) {
       throw new Error(
         `Failed to fetch login settings: ${response.status} ${response.statusText}`,

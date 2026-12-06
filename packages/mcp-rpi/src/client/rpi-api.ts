@@ -2,7 +2,7 @@ import { tenantPinned, TENANT_PIN_REFUSAL } from "../tenant-pin.js";
 import type { RPIAuthService } from "./rpi-auth.js";
 import { filterResponse } from "./response-filter.js";
 import { safeErrorDetail } from "./http-error.js";
-import { boundedFetch } from "./upstream-limits.js";
+import { boundedFetch, MAX_RESPONSE_BYTES, UPSTREAM_WRITE_TIMEOUT_MS } from "./upstream-limits.js";
 
 /**
  * Error from an RPI API call, carrying the HTTP status so the tool-registrar's
@@ -113,7 +113,12 @@ export class RPIApiClient {
     signal: AbortSignal | undefined,
     opts: { retryAfterOn429?: boolean; noBody?: boolean } = {},
   ): Promise<T> {
-    const bounded = await boundedFetch(url, { method, headers, body, signal });
+    // A write that brings its own deadline (the authoring tools: 120 s writes, 210 s
+    // deletes) gets the write ceiling; every other request keeps the 60 s bound.
+    const limits = signal && method !== "GET"
+      ? { timeoutMs: UPSTREAM_WRITE_TIMEOUT_MS, maxBytes: MAX_RESPONSE_BYTES }
+      : undefined;
+    const bounded = await boundedFetch(url, { method, headers, body, signal }, undefined, limits);
     const { response } = bounded;
     if (!response.ok) {
       bounded.discard();
@@ -236,7 +241,7 @@ export class RPIApiClient {
       ...(await this.buildHeaders(userToken, options?.clientId, path)),
       "Content-Type": "application/json",
     };
-    const responseBody = await this.send<T>("PATCH", this.buildUrl(path, undefined, options?.baseUrl), headers, JSON.stringify(body), undefined);
+    const responseBody = await this.send<T>("PATCH", this.buildUrl(path, undefined, options?.baseUrl), headers, JSON.stringify(body), options?.signal);
     return filterResponse(responseBody, options?.verbose ?? false);
   }
 
@@ -257,9 +262,12 @@ export class RPIApiClient {
   async delete(
     userToken: string | undefined,
     path: string,
+    params?: Record<string, string>,
     options?: RequestOptions,
   ): Promise<void> {
     const headers = await this.buildHeaders(userToken, options?.clientId, path);
-    await this.send<void>("DELETE", this.buildUrl(path, undefined, options?.baseUrl), headers, undefined, undefined, { noBody: true });
+    // The per-call AbortSignal reaches the request: the RPI selection-rule DELETE is
+    // ~50s server-side, so delete_selection_rule passes a long AbortSignal.timeout.
+    await this.send<void>("DELETE", this.buildUrl(path, params, options?.baseUrl), headers, undefined, options?.signal, { noBody: true });
   }
 }

@@ -27,7 +27,10 @@
  *   SMOKE_KEEP_UP       =1 → leave the stack up after a pass (default: tear down)
  *   SMOKE_DOCKER        docker CLI (default "docker"; e.g. "docker.exe" for Docker Desktop)
  *   SMOKE_PROJECT       compose project name (default "rpai-smoke")
- *   SMOKE_WEB/SMOKE_SERVER  base URLs (default http://127.0.0.1:3001 / :3000)
+ *   SMOKE_WEB            the web UI's base URL (default http://127.0.0.1:3001)
+ *   SMOKE_SERVER         the app server's base URL, for a stack that publishes it (a dev
+ *                        stack). Unset (the bundle, which publishes ONLY the web UI): the
+ *                        server's health is read from INSIDE its container (docker exec).
  *   SMOKE_LOGIN_USER/SMOKE_LOGIN_PASS  native-login creds (default: RPI_PROXY_USER/PASS from SMOKE_ENV_FILE)
  * Flags (argv): --dashboard
  */
@@ -36,7 +39,7 @@ import { readFileSync } from "fs";
 import { join } from "path";
 
 const WEB = process.env.SMOKE_WEB ?? "http://127.0.0.1:3001";
-const SERVER = process.env.SMOKE_SERVER ?? "http://127.0.0.1:3000";
+const SERVER = process.env.SMOKE_SERVER;
 const DOCKER = process.env.SMOKE_DOCKER ?? "docker";
 const PROJECT = process.env.SMOKE_PROJECT ?? "rpai-smoke";
 const COMPOSE_FILE = process.env.SMOKE_COMPOSE_FILE;
@@ -50,6 +53,41 @@ const version = (
     readFileSync(join(import.meta.dir, "..", "packages", "shared", "version.json"), "utf8"),
   ) as { version: string }
 ).version;
+
+/**
+ * The app server's /api/v1/health: over HTTP when SMOKE_SERVER names a published
+ * server, else from inside the bundle's server container (the bundle publishes only
+ * the web UI), found by its compose labels.
+ */
+async function serverHealth(): Promise<{ ok: boolean; status: number | string; json: { status?: string; version?: string } }> {
+  if (SERVER) {
+    const res = await fetch(`${SERVER}/api/v1/health`, { signal: AbortSignal.timeout(5000) });
+    return { ok: res.ok, status: res.status, json: (await res.json().catch(() => ({}))) as { status?: string; version?: string } };
+  }
+  const id = serverContainer();
+  if (!id) return { ok: false, status: `no server container in project ${PROJECT}`, json: {} };
+  const r = spawnSync(DOCKER, ["exec", id, "bun", "--eval", "const r = await fetch('http://localhost:3000/api/v1/health'); console.log(JSON.stringify({ status: r.status, body: await r.json() }))"], { encoding: "utf8" });
+  try {
+    const out = JSON.parse(r.stdout.trim().split("\n").at(-1)!) as { status: number; body: { status?: string; version?: string } };
+    return { ok: out.status === 200, status: out.status, json: out.body };
+  } catch {
+    return { ok: false, status: `docker exec failed: ${r.stderr.trim().slice(0, 200)}`, json: {} };
+  }
+}
+
+/** The bundle's server container (by its compose labels), or "". */
+function serverContainer(): string {
+  return spawnSync(DOCKER, ["ps", "-q", "--filter", `label=com.docker.compose.project=${PROJECT}`, "--filter", "label=com.docker.compose.service=server"], { encoding: "utf8" }).stdout.trim().split("\n")[0] ?? "";
+}
+
+/** Wait (bounded) for the MCP servers to answer, from inside the server container — the launcher's check. */
+function sidecarsReady(seconds: number): { ok: boolean; detail: string } {
+  if (SERVER) return { ok: true, detail: "a published dev stack (SMOKE_SERVER): not checked" };
+  const id = serverContainer();
+  if (!id) return { ok: false, detail: `no server container in project ${PROJECT}` };
+  const r = spawnSync(DOCKER, ["exec", id, "bun", "run", "src/sidecars-ready.ts", "--wait", String(seconds)], { encoding: "utf8" });
+  return { ok: r.status === 0, detail: (r.stdout + r.stderr).trim().slice(-200) };
+}
 
 /** Read a KEY from the SMOKE_ENV_FILE (for default login creds), or "". */
 function envFileValue(key: string): string {
@@ -169,9 +207,8 @@ async function main() {
   ok("web UI serves the app page");
 
   // 2. version stamp
-  const health = await fetch(`${SERVER}/api/v1/health`, { signal: AbortSignal.timeout(5000) });
-  const hj = (await health.json().catch(() => ({}))) as { status?: string; version?: string };
-  if (!health.ok || hj.status !== "ok") fail(`server health not ok (status ${health.status})`);
+  const { ok: healthOk, status: healthStatus, json: hj } = await serverHealth();
+  if (!healthOk || hj.status !== "ok") fail(`server health not ok (status ${healthStatus})`);
   if (hj.version !== version) fail(`version stamp mismatch: health="${hj.version}" expected="${version}"`);
   ok(`server healthy, version stamp = ${hj.version}`);
 
@@ -185,6 +222,12 @@ async function main() {
   } else {
     ok("bundle ships auth=false (no login) — skipping login phase");
   }
+
+  // 3b. the tool servers answer (from inside the unit: they're not on a port). The
+  //     RPI server starts ~10 s after the web; the launcher waits the same way.
+  const ready = sidecarsReady(30);
+  if (!ready.ok) fail(`the tool servers did not answer within 30 s: ${ready.detail}`);
+  ok("the RPI and DRH tool servers answer (in the unit)");
 
   // 4. full chain through the web proxy (authed if step 3 ran)
   const wsId = resolveRpiWorkspaceId();

@@ -73,7 +73,7 @@ export class WindowBudget {
   }
 }
 
-/** The three budgets: per-peer requests, per-peer auth failures, per-user requests. */
+/** The orchestrator's three budgets. */
 export class RateLimiter {
   readonly peerRequests: WindowBudget;
   readonly peerAuthFailures: WindowBudget;

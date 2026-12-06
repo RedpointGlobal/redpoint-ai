@@ -14,7 +14,9 @@
  * the lockfile resolves, whatever bun hoists. node_modules/.bun/node_modules
  * holds only ONE hoisted link per package NAME (which version is bun's choice for
  * that install), so it is not the source: reading it alone dropped every other
- * installed version and let the list change with the install. We read each
+ * installed version and let the list change with the install. The store can also
+ * hold entries a later install no longer uses (it isn't pruned), so only the
+ * name@version pairs bun.lock resolves are listed. We read each
  * package.json's `license` field directly rather than shelling out to an
  * npm-only tool that doesn't understand Bun's layout.
  *
@@ -91,19 +93,26 @@ function walk(base: string, seen: Map<string, Pkg>): void {
   }
 }
 
+/** Every name@version bun.lock resolves (its package entries: `"key": ["name@version", …]`). */
+export function lockedPackages(lockText: string): Set<string> {
+  return new Set([...lockText.matchAll(/^\s*"[^"]+": \["((?:@[^"@/]+\/)?[^"@]+@[^"]+)"/gm)].map((m) => m[1]!));
+}
+
 /**
  * Every package@version installed in a Bun package store: each store entry's own
  * node_modules (the package itself, plus links to its dependencies — themselves
- * store entries), and the hoisted links. Deduped by name@version, sorted.
+ * store entries), and the hoisted links. Deduped by name@version, sorted. With
+ * `locked`, only the pairs in it (a store entry an earlier install left behind is
+ * not part of this tree).
  */
-export function collectPackages(bunStore: string): Pkg[] {
+export function collectPackages(bunStore: string, locked?: Set<string>): Pkg[] {
   const seen = new Map<string, Pkg>();
   for (const entry of readdirSync(bunStore)) {
     if (entry === "node_modules" || entry.startsWith(".")) continue;
     walk(join(bunStore, entry, "node_modules"), seen);
   }
   walk(join(bunStore, "node_modules"), seen);
-  return [...seen.values()].sort(
+  return [...seen.values()].filter((p) => !locked || locked.has(`${p.name}@${p.version}`)).sort(
     (a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version),
   );
 }
@@ -162,7 +171,8 @@ if (import.meta.main) {
     process.exit(1);
   }
 
-  const all = collectPackages(BUN_STORE);
+  const lockfile = join(REPO_ROOT, "bun.lock");
+  const all = collectPackages(BUN_STORE, existsSync(lockfile) ? lockedPackages(readFileSync(lockfile, "utf8")) : undefined);
   const { content, licenseIds } = renderLicenses(all);
 
   if (process.argv.includes("--check")) {

@@ -25,6 +25,8 @@ mock.module("ai", () => {
 const { createSkillRouterTool, buildRouterSystemPrompt } = await import(
   "../router.js"
 );
+const { NO_TOOL_CALL_NOTE } = await import("../router.js");
+const { CLIENTID_FOUNDATION } = await import("../grounding-preamble.js");
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -526,6 +528,76 @@ const hybridSkill = makeSkill({
   description: "Hybrid ops skill.",
   instructions: "You are an ops specialist.",
   mcpToolFilter: ["run_report"],
+});
+
+describe("execute_skill — the active tenant for sub-agents, and the no-tool-call marker", () => {
+  const tenantSkill = makeSkill({ name: "rpi-things", type: "action", mcpToolFilter: ["list_things"], clientIdFoundation: true });
+  const plainSkill = makeSkill({ name: "plain-action", type: "action", mcpToolFilter: ["do_it"] });
+  const expert = makeSkill({ name: "knows-stuff", type: "expert" });
+  const ctx = { toolCallId: "t", messages: [], abortSignal: undefined as any };
+  const registryOf = () => {
+    const r = new SkillRegistry();
+    for (const s of [tenantSkill, plainSkill, expert]) r.register(s);
+    return r;
+  };
+  const systemOf = (i = 0) => (mockGenerateText.mock.calls[i]![0] as { system: string }).system;
+  const LINE = "Active RPI tenant: Acme. Every RPI call is already scoped to it.";
+
+  beforeEach(() => mockGenerateText.mockClear());
+
+  it("a tenant-taking sub-agent (clientIdFoundation) is told the active tenant, right before its clientId contract", async () => {
+    const tool = createSkillRouterTool(registryOf(), fakeModel, async () => ({}), { activeTenantLine: () => LINE });
+    await tool.execute!({ skillName: "rpi-things", input: "list things in the Acme client" }, ctx);
+    expect(systemOf()).toStartWith(`${LINE}\n\n${CLIENTID_FOUNDATION}`);
+  });
+
+  it("no active tenant → no line; a skill without the clientId contract never gets it", async () => {
+    const none = createSkillRouterTool(registryOf(), fakeModel, async () => ({}), { activeTenantLine: () => undefined });
+    await none.execute!({ skillName: "rpi-things", input: "x" }, ctx);
+    expect(systemOf(0)).toStartWith(CLIENTID_FOUNDATION);
+    const tool = createSkillRouterTool(registryOf(), fakeModel, async () => ({}), { activeTenantLine: () => LINE });
+    await tool.execute!({ skillName: "plain-action", input: "x" }, ctx);
+    expect(systemOf(1)).not.toContain("Active RPI tenant");
+  });
+
+  it("the line is read at dispatch time (a switch earlier in the turn shows)", async () => {
+    let current = "Active RPI tenant: Before.";
+    const tool = createSkillRouterTool(registryOf(), fakeModel, async () => ({}), { activeTenantLine: () => current });
+    await tool.execute!({ skillName: "rpi-things", input: "x" }, ctx);
+    current = "Active RPI tenant: After.";
+    await tool.execute!({ skillName: "rpi-things", input: "x" }, ctx);
+    expect(systemOf(0)).toStartWith("Active RPI tenant: Before.");
+    expect(systemOf(1)).toStartWith("Active RPI tenant: After.");
+  });
+
+  it("an action sub-agent that called NO tool: its result carries the marker before its words", async () => {
+    mockGenerateText.mockImplementationOnce(() =>
+      Promise.resolve({ text: "I need to switch to that tenant first.", toolCalls: [], steps: [{ toolCalls: [] }] }) as never,
+    );
+    const tool = createSkillRouterTool(registryOf(), fakeModel, async () => ({}));
+    const r = (await tool.execute!({ skillName: "rpi-things", input: "x" }, ctx)) as { result: string };
+    expect(r.result).toBe(`${NO_TOOL_CALL_NOTE}\n\nI need to switch to that tenant first.`);
+  });
+
+  it("a tool call in ANY step (even one that found nothing) → no marker: an empty result is still data", async () => {
+    mockGenerateText.mockImplementationOnce(() =>
+      Promise.resolve({
+        text: "You have no things.",
+        toolCalls: [],
+        steps: [{ toolCalls: [{ toolName: "rpi__list_things", input: {} }] }, { toolCalls: [] }],
+      }) as never,
+    );
+    const tool = createSkillRouterTool(registryOf(), fakeModel, async () => ({}));
+    const r = (await tool.execute!({ skillName: "rpi-things", input: "x" }, ctx)) as { result: string };
+    expect(r.result).toBe("You have no things.");
+  });
+
+  it("an expert (no tools by design) never gets the marker", async () => {
+    mockGenerateText.mockImplementationOnce(() => Promise.resolve({ text: "From the body.", toolCalls: [], steps: [{ toolCalls: [] }] }) as never);
+    const tool = createSkillRouterTool(registryOf(), fakeModel, async () => ({}));
+    const r = (await tool.execute!({ skillName: "knows-stuff", input: "x" }, ctx)) as { result: string };
+    expect(r.result).toBe("From the body.");
+  });
 });
 
 describe("buildRouterSystemPrompt", () => {

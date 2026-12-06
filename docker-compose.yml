@@ -1,12 +1,30 @@
+# ONE NETWORK NAMESPACE for the server and both MCP servers (`net` holds it): they reach
+# each other on localhost, which an MCP server running on one account (AUTH_REQUIRED=false
+# with its login set) requires — it binds the loopback and answers only this machine
+# (packages/mcp-*/src/local-only.ts). The web reaches the server by the `server` alias.
+# The MCP servers are internal parts of the app and are never published; this machine's
+# loopback gets only the web UI (3001), the app server's API (3000) and A2A (4100).
 services:
+  net:
+    build:
+      context: .
+      dockerfile: apps/server/Dockerfile
+    restart: unless-stopped
+    command: ["sleep", "infinity"]
+    ports:
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:4100:4100"  # A2A inbound server (answers only with A2A_ENABLED=true)
+    networks:
+      default:
+        aliases: [server]
+
   server:
     build:
       context: .
       dockerfile: apps/server/Dockerfile
     restart: unless-stopped
-    ports:
-      - "3000:3000"
-      - "4100:4100"  # A2A inbound server (only active when A2A_ENABLED=true)
+    network_mode: "service:net"
+    depends_on: [net]
     environment:
       - PORT=3000
       # AUTH_REQUIRED=false is a DEV DEFAULT for the README's "non-dev evaluation"
@@ -19,15 +37,9 @@ services:
       - AZURE_OPENAI_API_KEY=${AZURE_OPENAI_API_KEY:-}
       - AZURE_OPENAI_RESOURCE_NAME=${AZURE_OPENAI_RESOURCE_NAME:-}
       - AZURE_OPENAI_API_VERSION=${AZURE_OPENAI_API_VERSION:-}
-      # Seed default for the RPI MCP URL — overrides the bun-run-dev default
-      # (localhost:3002) so the seeded workspace points at the mcp-rpi service
-      # name on the compose network. Read by apps/server/src/store/seed.ts.
-      - SEED_RPI_MCP_URL=http://mcp-rpi:3002/mcp
-      # Same for the DRH MCP URL. Without it the seed falls back to
-      # localhost:3003, which inside the server container is the server's OWN
-      # loopback — so the Data Readiness Hub workspace could never connect here
-      # even when DRH is fully configured. The bundle compose has always set it.
-      - DRH_MCP_URL=http://mcp-drh:3003/mcp
+      - AZURE_OPENAI_DEPLOYMENT_ID=${AZURE_OPENAI_DEPLOYMENT_ID:-}
+      # The MCP servers share this namespace: the seed's defaults (localhost:3002 /
+      # localhost:3003) reach them, as under `bun run dev`.
       - DRH_API_URL=${DRH_API_URL:-}
       # apps/server validates an RPI-native web session's X-RPI-Token against
       # RPI's validate-token-status (auth middleware, Mechanism B). Needs the RPI
@@ -37,6 +49,7 @@ services:
       - RPI_INTEGRATION_API_URL=${RPI_INTEGRATION_API_URL:-}
       - A2A_ENABLED=${A2A_ENABLED:-false}
       - A2A_WORKSPACE_ID=${A2A_WORKSPACE_ID:-}
+      - A2A_AUTH_MODE=${A2A_AUTH_MODE:-}
       - A2A_BEARER_TOKEN=${A2A_BEARER_TOKEN:-}
       # Narrow SQLite DB path so the persistence volume below mounts only the
       # DB directory, not the whole app — earlier scope masked code on rebuild.
@@ -57,7 +70,7 @@ services:
       dockerfile: apps/web/Dockerfile
     restart: unless-stopped
     ports:
-      - "3001:3001"
+      - "127.0.0.1:3001:3001"
     environment:
       - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://server:3000}
       # AUTH_REQUIRED=false matches the server + mcp-rpi services. apps/web's
@@ -100,8 +113,8 @@ services:
       context: .
       dockerfile: packages/mcp-rpi/Dockerfile
     restart: unless-stopped
-    ports:
-      - "3002:3002"
+    network_mode: "service:net"
+    depends_on: [net]
     environment:
       - RPI_MCP_HTTP_PORT=3002
       # AUTH_REQUIRED=false matches the server service — both auth layers off
@@ -131,8 +144,8 @@ services:
       context: .
       dockerfile: packages/mcp-drh/Dockerfile
     restart: unless-stopped
-    ports:
-      - "3003:3003"
+    network_mode: "service:net"
+    depends_on: [net]
     environment:
       - DRH_MCP_HTTP_PORT=3003
       # AUTH_REQUIRED=false matches server + mcp-rpi for the dev/rep compose path
@@ -157,8 +170,6 @@ services:
   postgres:
     image: postgres:16.13-alpine
     restart: unless-stopped
-    ports:
-      - "5432:5432"
     environment:
       - POSTGRES_DB=redpoint_ai
       - POSTGRES_USER=redpoint

@@ -94,7 +94,7 @@ An **audience snapshot** is a frozen point-in-time capture of an audience's memb
 `get_audience_by_name` returns `{found: true, matches: [...]}` — `matches.length` can be 1, or more if multiple audiences share the exact (case-insensitive) name across different folders.
 
 - **1 match:** proceed using `matches[0].id`.
-- **2+ matches:** display each with `name` + `fullPath` (the full folder path, e.g. "`MA Residents` at `Users\vdelguercio\Active\MA Residents`" vs "…`\Archive\2024\MA Residents`") and ask the user which one. If `fullPath` is empty, fall back to `parentFolderName`. Never silently pick the first, and never show GUIDs (`id`, `parentFolderID`) — they're for chaining/context only.
+- **2+ matches:** display each with `name` + `fullPath` (the full folder path, e.g. "`MA Residents` at `Users\jdoe\Active\MA Residents`" vs "…`\Archive\2024\MA Residents`") and ask the user which one. If `fullPath` is empty, fall back to `parentFolderName`. Never silently pick the first, and never show GUIDs (`id`, `parentFolderID`) — they're for chaining/context only.
 - **0 matches:** fall back to `list_audiences(nameFilter: name)` for fuzzy results before declaring "not found".
 
 ### "Run a test of audience X and show me the counts"

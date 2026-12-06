@@ -17,6 +17,7 @@
 import { useState } from "react";
 import { Maximize2Icon } from "lucide-react";
 import type { DashboardSpec } from "@/lib/dashboard-spec";
+import { isDashboardSpec } from "@/lib/render-result";
 import type { ChartSpec } from "@/lib/chart-spec";
 import { makeAssistantToolUI } from "@assistant-ui/react";
 import { Button } from "@/components/ui/button";
@@ -163,11 +164,13 @@ export const RenderDashboardToolUI = makeAssistantToolUI<
 >({
   toolName: "render_view_dashboard",
   // Skeleton until the server returns the assembled spec (a real async fetch +
-  // assemble); render the dashboard from the result once present.
+  // assemble); render the dashboard from the result once present. A failed call
+  // returns a message STRING (unknown view, rejected params, a data-load error) —
+  // the model's answer explains it, so nothing is rendered for it.
   render: ({ result, status }) =>
-    status?.type === "complete" && result ? (
-      <AgentDashboard spec={result} />
-    ) : (
+    status?.type !== "complete" ? (
       <AgentToolSkeleton label="Building dashboard…" />
-    ),
+    ) : isDashboardSpec<DashboardSpec>(result) ? (
+      <AgentDashboard spec={result} />
+    ) : null,
 });

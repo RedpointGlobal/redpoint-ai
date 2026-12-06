@@ -9,9 +9,9 @@ import type { ValidationAdmission } from "../validation-guard.js";
  * DRH incoming-auth middleware.
  *
  * DRH tokens are OPAQUE (Keycloak signon "token_value", not JWTs) and DRH has
- * no tenant-agnostic token-validation endpoint, so this middleware does a
- * PRESENCE gate: when AUTH_REQUIRED is on, a request MUST carry
- * `Authorization: Bearer <token>`; the
+ * no tenant-agnostic token-validation endpoint, so — unlike the RPI MCP server
+ * (JWKS / validate-token) — this middleware does a PRESENCE gate: when
+ * AUTH_REQUIRED is on, a request MUST carry `Authorization: Bearer <token>`; the
  * token is forwarded to the DRH backend, which is the real authority (a bad token
  * 401s on the actual call, surfaced by DRHApiClient). This closes the proxy-fallback
  * exploit: with auth ON a tokenless external caller is rejected here, so the
