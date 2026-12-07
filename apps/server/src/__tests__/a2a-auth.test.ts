@@ -131,7 +131,7 @@ describe("userIdentityOf / isServiceIdentity", () => {
   });
 });
 
-describe("rpiUserIdentitySource — RPI validates; realm token binds its username by sub, a native token uses user-profile", () => {
+describe("rpiUserIdentitySource — RPI validates; a realm-SIGNED token gives its username (its sub is the realm's own id), a native token uses user-profile", () => {
   const BASE = "https://rpi.example.test";
   const ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
   const profile = (status: number, body: unknown) =>
@@ -147,19 +147,27 @@ describe("rpiUserIdentitySource — RPI validates; realm token binds its usernam
   const noProfile = (async () => {
     throw new Error("user-profile must not be called for a realm token");
   }) as unknown as typeof fetch;
-  it("a realm token whose sub == RPI's validated id → { stable id, its preferred_username }; user-profile NOT called", async () => {
-    const tok = jwt({ iss: `${ISSUER}/`, sub: ID.toUpperCase(), preferred_username: " alice " });
-    expect(await rpiUserIdentitySource(BASE, ISSUER, valid, noProfile).resolve(tok)).toEqual({ sub: ID, username: "alice" });
+  const signed = async () => true;
+  const REALM_SUB = "11111111-2222-3333-4444-555555555555"; // the realm's own user id — never RPI's
+  it("a realm-signed token → { RPI's validated id, its preferred_username } whatever its sub; user-profile NOT called", async () => {
+    const tok = jwt({ iss: `${ISSUER}/`, sub: REALM_SUB, preferred_username: " alice " });
+    expect(await rpiUserIdentitySource(BASE, ISSUER, valid, noProfile, signed).resolve(tok)).toEqual({ sub: ID, username: "alice" });
+  });
+  it("without a signature check (the default) a realm token is never trusted → null", async () => {
+    const tok = jwt({ iss: ISSUER, sub: REALM_SUB, preferred_username: "alice" });
+    expect(await rpiUserIdentitySource(BASE, ISSUER, valid, noProfile).resolve(tok)).toBeNull();
+  });
+  it("a realm token the signature check refuses (forged, expired) → null", async () => {
+    const tok = jwt({ iss: ISSUER, sub: REALM_SUB, preferred_username: "alice" });
+    expect(await rpiUserIdentitySource(BASE, ISSUER, valid, noProfile, async () => false).resolve(tok)).toBeNull();
   });
   const REALM_NULLS: Array<[string, Record<string, unknown>]> = [
-    ["sub ≠ RPI's validated id", { iss: ISSUER, sub: "11111111-2222-3333-4444-555555555555", preferred_username: "alice" }],
-    ["no sub", { iss: ISSUER, preferred_username: "alice" }],
     ["blank preferred_username", { iss: ISSUER, sub: ID, preferred_username: "  " }],
     ["no preferred_username", { iss: ISSUER, sub: ID }],
   ];
   for (const [label, claims] of REALM_NULLS)
-    it(`a realm token with ${label} → null`, async () => {
-      expect(await rpiUserIdentitySource(BASE, ISSUER, valid, noProfile).resolve(jwt(claims))).toBeNull();
+    it(`a realm-signed token with ${label} → null`, async () => {
+      expect(await rpiUserIdentitySource(BASE, ISSUER, valid, noProfile, signed).resolve(jwt(claims))).toBeNull();
     });
   it("a native RPI token (a JWT from ANOTHER issuer, no preferred_username) → the user-profile path", async () => {
     profileCalls = [];
@@ -364,5 +372,40 @@ describe("agent card per mode", () => {
       oidc: { type: "openIdConnect", openIdConnectUrl: `${ISSUER}/.well-known/openid-configuration` },
     });
     expect(card.security).toEqual([{ oidc: [] }]);
+  });
+});
+
+// REAL crypto, wired as production (resolveA2AAuth): the SSO login's realm token (aud
+// "account", the realm's own sub) → RPI's id + its username; a forged or expired one → null.
+describe("an SSO realm token at the A2A door — the realm signature, not sub == RPI's id", () => {
+  const RPI_ID = "12da82d5-0000-4000-8000-000000000001";
+  let jwks: ReturnType<typeof Bun.serve>;
+  let key: CryptoKey;
+  let otherKey: CryptoKey;
+  let src: ReturnType<typeof rpiUserIdentitySource>;
+  const noProfile = (async () => {
+    throw new Error("user-profile must not be called for a realm token");
+  }) as unknown as typeof fetch;
+  beforeAll(async () => {
+    const pair = await generateKeyPair("RS256");
+    key = pair.privateKey as CryptoKey;
+    otherKey = (await generateKeyPair("RS256")).privateKey as CryptoKey;
+    const jwk = { ...(await exportJWK(pair.publicKey)), kid: "k1", alg: "RS256", use: "sig" } as JWK;
+    jwks = Bun.serve({ port: 0, fetch: () => Response.json({ keys: [jwk] }) });
+    const verifier = createOidcVerifier({ issuer: ISSUER, audience: AUDIENCE, jwksUri: `http://localhost:${jwks.port}/certs` });
+    src = rpiUserIdentitySource("https://rpi.example.test", ISSUER, async () => RPI_ID, noProfile, async (t) => (await verifier.verifyToken(t, { skipAudience: true })).valid);
+  });
+  afterAll(() => jwks?.stop(true));
+  const sign = (claims: Record<string, unknown>, o: { key?: CryptoKey; exp?: number | string } = {}) =>
+    new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k1" }).setIssuer(ISSUER).setAudience("account").setIssuedAt().setExpirationTime(o.exp ?? "5m").sign(o.key ?? key);
+
+  it("realm-signed, aud account, sub = the realm's id (≠ RPI's) → { RPI's id, preferred_username }", async () => {
+    expect(await src.resolve(await sign({ sub: "realm-sub-3bcdb189", preferred_username: "alice" }))).toEqual({ sub: RPI_ID, username: "alice" });
+  });
+  it("a forged realm payload (another signing key) → null", async () => {
+    expect(await src.resolve(await sign({ sub: "x", preferred_username: "alice" }, { key: otherKey }))).toBeNull();
+  });
+  it("an expired realm token → null", async () => {
+    expect(await src.resolve(await sign({ sub: "x", preferred_username: "alice" }, { exp: Math.floor(Date.now() / 1000) - 120 }))).toBeNull();
   });
 });

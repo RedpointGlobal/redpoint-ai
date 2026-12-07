@@ -40,7 +40,7 @@ export function registerDataQualityTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, clientId }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(
           await client.request("GET", "/api-op/v1/data-qualities", {
             query: { databaseId: dbId },
@@ -112,7 +112,7 @@ export function registerDataQualityTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, clientId }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(
           await client.request("DELETE", "/api-op/v1/data-qualities", {
             query: { databaseId: dbId },
@@ -136,7 +136,7 @@ export function registerDataQualityTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, count, clientId }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(
           await client.request("GET", "/api-op/v1/data-qualities/hygiene-scores", {
             query: { databaseId: dbId, count },
@@ -160,7 +160,7 @@ export function registerDataQualityTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, count, clientId }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(
           await client.request("GET", "/api-op/v1/data-qualities/match-confidence", {
             query: { databaseId: dbId, count },
@@ -184,7 +184,7 @@ export function registerDataQualityTools(server: McpServer, client: DRHApiClient
     },
     async ({ databaseId, count, clientId }, extra) => {
       try {
-        const dbId = await resolveDatabaseId(databaseId, client);
+        const dbId = await resolveDatabaseId(databaseId, client, clientId, token(extra));
         return jsonContent(
           await client.request("GET", "/api-op/v1/data-qualities/processed-matches", {
             query: { databaseId: dbId, count },

@@ -37,10 +37,10 @@ See [Getting Started](docs/getting-started.md) for the full walkthrough. Quick f
 ```bash
 curl -fsSL https://bun.sh/install | bash    # one-time, if Bun missing
 git clone https://github.com/RedpointGlobal/redpoint-ai.git
-cd redpoint-ai && bun install && bun run dev
+cd redpoint-ai && bun install
+cp .env.example .env    # then fill in the values it asks for (docs/getting-started.md, Configuration)
+bun run dev
 ```
-
-`cp .env.example .env` and fill in your LLM provider key before the first run (the example leads with Azure OpenAI; Anthropic/OpenAI single-key alternatives are listed at the bottom). The server lazy-bootstraps the SQLite schema and seeds default workspaces on first start.
 
 After install, `bun run check` is the standalone verifier — re-run it after each branch switch. Once `bun run dev` is up, `bun run check --running` probes the live endpoints.
 
@@ -119,7 +119,7 @@ The prebuilt docker bundle is a maintainer artifact — it is not part of either
 bun run build:bundle
 ```
 
-It builds the four service images, `docker save`s them into `rp-ai-images.tar`, copies your root `.env` verbatim as the bundle's `.env`, stamps the version from `packages/shared/version.json`, and writes `dist/_rp-ai_web_docker-container_<version>.zip`. Requires Docker running and a filled-in **root `.env`** — including `COMPOSE_PROJECT_NAME=redpointai`, without which the build hard-fails (the launchers' container cleanup keys on the compose project label). The bundle runs all four services, so the whole root `.env` is copied as-is — keep dev-only tooling secrets (e.g. a Semgrep token) in your shell, not in `.env`.
+It builds the four service images, `docker save`s them into `rp-ai-images.tar`, copies your root `.env` verbatim as the bundle's `.env`, stamps the version from `packages/shared/version.json`, and writes `dist/_rp-ai_web_docker-container_<version>.zip`. Requires Docker running and a filled-in **root `.env`** — including `COMPOSE_PROJECT_NAME=redpointai`, without which the build hard-fails (the launchers' container cleanup keys on the compose project label). The bundle runs all four services, so the whole root `.env` is copied as-is — keep dev-only tooling secrets (e.g. a Semgrep token) in your shell, not in `.env`. The build then smokes the bundle through the web UI; with sign-in on (the default) it signs in as `SMOKE_LOGIN_USER` / `SMOKE_LOGIN_PASS` from your shell, else the `.env`'s `RPI_PROXY_USER` / `RPI_PROXY_PASS` (your own native RPI login).
 
 See [docs/architecture.md#deployment-topology](docs/architecture.md#deployment-topology) for the multi-container rationale.
 
@@ -206,8 +206,6 @@ The rule depends on the skill's `type`. The router treats expert skills differen
 
 The "no tool names" rule still applies in all cases to **tools the skill doesn't own** (a skill referencing tools from a different category, or a skill mentioning a tool that isn't in its own `mcpToolFilter`). Tool names belong only where the skill structurally guarantees they're available.
 
-This rule also keeps expert prose **format-agnostic**: a clean expert body can be lifted into a different agent runtime (e.g., the terminal agent, which wires tools via a `tools.ts` module instead of `mcpToolFilter`) without rewriting.
-
 ✘ Don't (in any skill body — references a tool not in this skill's filter):
 > See the `rpi-audiences` skill's `list_clients` tool for tenant lookup.
 
@@ -218,7 +216,7 @@ This rule also keeps expert prose **format-agnostic**: a clean expert body can b
 > Use whatever offer-management tools the connected MCP server exposes — the agent discovers what's available at runtime.
 
 ✓ Do (in action/hybrid bodies, when the tools are in `mcpToolFilter`):
-> Activate the test workflow with `run_audience_test_workflow`, then poll `get_audience_workflow_activity_status` until terminal, then fetch results via `get_audience_workflow_block_results`.
+> Poll `get_audience_workflow_activity_status` until terminal, then fetch results via `get_audience_workflow_block_results`.
 
 ## Adding a New Provider
 
@@ -234,10 +232,10 @@ RedpointAI runs four processes during `bun run dev`:
 
 | Process       | Port | Logs                                                                 |
 | ------------- | ---- | -------------------------------------------------------------------- |
-| `apps/server` | 3000 | Pino — structured JSON to stdout. Set `LOG_LEVEL=debug` for verbose. |
+| `apps/server` | 3000 | Request log (Hono `logger()`): plain text to stdout. Skill loading: Pino JSON to stderr. |
 | `apps/web`    | 3001 | Next.js — combined dev server logs to stdout.                        |
-| `mcp-rpi`     | 3002 | HTTP transport — request/response logs to stdout.                    |
-| `mcp-drh`     | 3003 | HTTP transport — request/response logs to stdout.                    |
+| `mcp-rpi`     | 3002 | HTTP transport — request/response logs to stderr.                    |
+| `mcp-drh`     | 3003 | HTTP transport — request/response logs to stderr.                    |
 
 Health endpoints (also exercised by `bun run check --running`):
 

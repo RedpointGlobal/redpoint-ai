@@ -27,8 +27,11 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /app/packages/mcp-rpi/dist/rp-rpi-mcp-linux-x64/rp-rpi-mcp-linux /app/rp-rpi-mcp
-RUN useradd -u 1000 rpi && chown -R rpi:rpi /app
-USER rpi
+# The user rpi, uid/gid 7777: the uid RPI itself runs as, so one runAsUser fits the whole
+# deployment. Numeric uid:gid, so Kubernetes runAsNonRoot can verify it and the process
+# never runs in group 0.
+RUN useradd -u 7777 -U rpi && chown -R 7777:7777 /app
+USER 7777:7777
 
 ENV NODE_ENV=production
 ENV RPI_MCP_HTTP_PORT=3002

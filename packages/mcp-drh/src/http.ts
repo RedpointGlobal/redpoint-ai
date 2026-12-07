@@ -2,7 +2,9 @@ import { existsSync, readFileSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 
-// Load the repo's .env — Bun only auto-loads .env from the cwd, which may differ.
+// Load root .env for the monorepo — Bun only auto-loads .env from cwd, which is
+// packages/mcp-drh/ when run via the workspace filter, so AUTH_REQUIRED and the
+// DRH_* vars are visible under `bun run dev`.
 const __mcpDir = dirname(fileURLToPath(import.meta.url));
 const rootEnv = join(__mcpDir, "../../../.env");
 if (existsSync(rootEnv)) {
@@ -33,6 +35,7 @@ import { MCP_DRH_VERSION } from "./version.js";
 import { localOnly } from "./local-only.js";
 import { RateLimiter, peerFloodLimit, userLimit } from "./rate-limit.js";
 import { SessionStore, SESSION_LIMITS, ownerOf } from "./session-store.js";
+import { sessionLogLine } from "./session-log.js";
 import { ValidationGuard } from "./validation-guard.js";
 import { SERVE_MODE } from "./serve-mode.js";
 import { setAuditAccount } from "./tool-audit.js";
@@ -48,6 +51,7 @@ const pinnedEnv: NodeJS.ProcessEnv = {
   DRH_PROXY_ENABLED: process.env.DRH_PROXY_ENABLED,
   DRH_DEFAULT_CLIENT_ID: process.env.DRH_DEFAULT_CLIENT_ID,
   DRH_PIN_CLIENT_ID: process.env.DRH_PIN_CLIENT_ID,
+  DRH_TENANT_SCOPE: process.env.DRH_TENANT_SCOPE,
 };
 
 // Tenant pinning: one container per tenant. OFF unless compiled on (the hardened
@@ -71,6 +75,27 @@ if (authRequired && !pinClientId) {
       "proxy user (local only). DRH can check a caller's token only within one tenant.",
   );
   process.exit(78);
+}
+
+// Tenant scope. "pinned" (the default): only DRH_DEFAULT_CLIENT_ID. "per-call": the
+// pinned tenant stays the DEFAULT, and a call made with the caller's token may name
+// another tenant, sent as is — the caller's Bearer + X-ClientId, the way DRH's own UI
+// sends its selected client — for DRH to authorize (DRHApiClient).
+// Token mode only: in env-credential mode every call runs as the account, so the
+// setting has no effect there — the server serves its one tenant (said at boot), and
+// one .env can carry it for both modes.
+const tenantScope = (pinnedEnv.DRH_TENANT_SCOPE ?? "").trim().toLowerCase() || "pinned";
+if (tenantScope !== "pinned" && tenantScope !== "per-call") {
+  console.error(`[mcp-drh] REFUSED — DRH_TENANT_SCOPE must be "pinned" or "per-call" (got "${pinnedEnv.DRH_TENANT_SCOPE}").`);
+  process.exit(78);
+}
+// Token mode always has the pin here (refused above otherwise): it is the default tenant.
+const perCallTenant = tenantScope === "per-call" && authRequired;
+if (tenantScope === "per-call" && !authRequired) {
+  console.error("[mcp-drh] tenant scope: per-call has no effect in env-credential mode — every call runs as the account, in DRH_DEFAULT_CLIENT_ID.");
+}
+if (perCallTenant) {
+  console.error("[mcp-drh] tenant scope: per-call — the default tenant is DRH_DEFAULT_CLIENT_ID; a call with the caller's token may name another, for DRH to authorize.");
 }
 
 /** Token mode: the server-wide session cap (the per-token cap stays 20). */
@@ -163,6 +188,7 @@ if (drhConfig) {
     drhConfig.defaultClientId,
     drhConfig.defaultDatabaseId,
     pinClientId,
+    perCallTenant,
   );
   // The native account a token-less call runs as, for the audit principal
   // (drh-native:<user>). Null when the proxy is off (token mode): then a
@@ -274,11 +300,11 @@ app.all("/mcp", authMw, ...perUser, async (c) => {
     sessionIdGenerator: () => crypto.randomUUID(),
     onsessioninitialized: (id) => {
       slot.commit(id, transport);
-      console.error(`Session initialized: ${id}`);
+      console.error(sessionLogLine("opened", sessions.size));
     },
     onsessionclosed: (id) => {
       sessions.remove(id);
-      console.error(`Session closed: ${id}`);
+      console.error(sessionLogLine("closed", sessions.size));
     },
   });
 

@@ -96,3 +96,22 @@ describe("the audit tenant on a pinned server", () => {
     expect(tenantOf({ clientId: "t-other" })).toBe("t-pinned");
   });
 });
+
+describe("the requested tenant is attributed on a pinned server", () => {
+  const lineOf = (args: unknown) => JSON.parse(auditLine({ token: "t", tool: "x", args, outcome: "denied", durationMs: 1 }).slice("[mcp-rpi] audit ".length));
+  it("pinned + the call named ANOTHER tenant → tenant = the pin AND requestedTenant = what it asked for (the id only)", () => {
+    setAuditTenant("t-pinned");
+    const l = lineOf({ clientId: "t-other", name: "secret-ish value" });
+    expect([l.tenant, l.requestedTenant]).toEqual(["t-pinned", "t-other"]);
+    expect(Object.keys(l)).toEqual(["ts", "principal", "tool", "tenant", "requestedTenant", "outcome", "durationMs", "argKeys"]);
+    expect(JSON.stringify(l)).not.toContain("secret-ish value");
+  });
+  it("pinned + the same tenant (any case / spaces) or none named → no requestedTenant", () => {
+    setAuditTenant("t-pinned");
+    for (const args of [{ clientId: "  T-PINNED " }, { clientId: "" }, {}]) expect(lineOf(args)).not.toHaveProperty("requestedTenant");
+  });
+  it("not pinned → never a requestedTenant (the tenant IS the requested one)", () => {
+    expect(lineOf({ clientId: "t-other" })).not.toHaveProperty("requestedTenant");
+    expect(lineOf({ clientId: "t-other" }).tenant).toBe("t-other");
+  });
+});

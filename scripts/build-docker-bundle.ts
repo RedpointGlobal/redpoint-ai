@@ -26,7 +26,6 @@ import {
   existsSync,
   readFileSync,
   writeFileSync,
-  createWriteStream,
   mkdtempSync,
   mkdirSync,
   rmSync,
@@ -35,7 +34,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import archiver from "archiver";
+import { writeBundleZip, zipEntryMode } from "./bundle-zip";
 
 const repoRoot = join(import.meta.dir, "..");
 const distDir = join(repoRoot, "dist");
@@ -131,14 +130,13 @@ try {
   console.log(`\n[build:bundle] docker save -> rp-ai-images.tar ...`);
   execSync(`docker save -o "${tarPath}" ${tags}`, { stdio: "inherit" });
 
-  // 4. Pack a ROOT-LEVEL zip with a STREAMING writer (archiver, store mode). Streaming
-  //    keeps memory constant regardless of the ~1.3 GB images tar — adm-zip buffered the
-  //    whole archive in memory and OOM'd (ENOMEM) on it. store:true skips deflate (the
-  //    tar is already incompressible). Entries are added with name = basename, so they
+  // 4. Pack a ROOT-LEVEL zip (scripts/bundle-zip.ts: adm-zip, STORED — the tar is already
+  //    incompressible — with unix modes: .env 0600). Entries are named by basename, so they
   //    land at the ZIP ROOT (Windows "Extract All" -> one folder, never double-nested).
+  //    adm-zip builds the zip in memory, about twice the images tar: keep that much RAM free.
   const zipName = `_rp-ai_web_docker-container_${version}.zip`;
   const zipPath = join(distDir, zipName);
-  // dist/ is gitignored, so a fresh clone has none — createWriteStream(zipPath) would ENOENT.
+  // dist/ is gitignored, so a fresh clone has none — writing the zip would ENOENT.
   // The warm working repo masks this because dist/ already exists there; a maintainer running
   // build:bundle on a clean checkout hit it. Create it before writing.
   mkdirSync(distDir, { recursive: true });
@@ -152,19 +150,10 @@ try {
     "rp-ai-images.tar",
   ];
   console.log(`\n[build:bundle] packing ${zipName} ...`);
-  await new Promise<void>((resolve, reject) => {
-    const output = createWriteStream(zipPath);
-    const archive = archiver("zip", { store: true });
-    output.on("close", () => resolve());
-    output.on("error", reject);
-    archive.on("error", reject);
-    archive.pipe(output);
-    for (const f of bundleFiles) archive.file(join(stage, f), { name: f }); // name = basename -> zip ROOT
-    void archive.finalize();
-  });
+  writeBundleZip(zipPath, bundleFiles.map((f) => ({ name: f, file: join(stage, f), mode: zipEntryMode(f) })));
 
   // 5. Verify: the zip must be at least as large as the images tar it wraps (sanity that
-  //    the big entry streamed all the way through). Root-level is guaranteed by construction
+  //    the big entry was written whole). Root-level is guaranteed by construction
   //    (name = basename above). A full CRC check is run externally as the ship gate.
   const tarBytes = statSync(join(stage, "rp-ai-images.tar")).size;
   const zipBytes = statSync(zipPath).size;
@@ -243,14 +232,14 @@ try {
   //    skips it entirely. SMOKE_DOCKER is forwarded so the engine can be pinned.
   if (process.env.SMOKE_BUNDLE_SKIP === "1") {
     console.warn(
-      "\n[build:bundle] bundle smoke SKIPPED (SMOKE_BUNDLE_SKIP=1) — the rep-path web→server→mcp→rpi chain was NOT verified for this zip. Verify via start_redpoint-ai.bat on Docker Desktop.",
+      "\n[build:bundle] bundle smoke SKIPPED (SMOKE_BUNDLE_SKIP=1) — the web→server→mcp→rpi chain was NOT verified for this zip. Verify via start_redpoint-ai.bat on Docker Desktop.",
     );
   } else {
     const strict = process.env.SMOKE_BUNDLE_STRICT === "1";
     // The compose bind-mounts ./instrumentation relative to its own dir (the stage).
     mkdirSync(join(stage, "instrumentation"), { recursive: true });
     console.log(
-      `\n[build:bundle] smoking the bundle through the web entry point (rep path)${strict ? " [STRICT]" : ""} ...`,
+      `\n[build:bundle] smoking the bundle through the web entry point${strict ? " [STRICT]" : ""} ...`,
     );
     const smoke = spawnSync("bun", ["run", join(repoRoot, "scripts", "smoke-bundle.ts")], {
       cwd: stage,
@@ -270,7 +259,7 @@ try {
         process.exit(1);
       }
       console.warn(
-        "\n[build:bundle] WARNING: bundle smoke did NOT pass on this build engine. If this host's docker cannot reach the backends (e.g. a WSL-native engine vs a private RPI subnet), this is a FALSE failure — the bundle is still produced. Verify the rep path AUTHORITATIVELY via start_redpoint-ai.bat on Docker Desktop before shipping. (Re-run with SMOKE_BUNDLE_STRICT=1 on a backend-reachable engine to hard-gate.)",
+        "\n[build:bundle] WARNING: bundle smoke did NOT pass on this build engine — its [smoke] ✗ line above says why (e.g. sign-in on with no SMOKE_LOGIN_USER / SMOKE_LOGIN_PASS in your shell and no RPI_PROXY_USER / RPI_PROXY_PASS in .env; or this host's docker cannot reach the backends, a WSL-native engine vs a private RPI subnet, which is a FALSE failure). The bundle is still produced. Verify it AUTHORITATIVELY via start_redpoint-ai.bat on Docker Desktop before shipping. (Re-run with SMOKE_BUNDLE_STRICT=1 on a backend-reachable engine to hard-gate.)",
       );
     }
   }

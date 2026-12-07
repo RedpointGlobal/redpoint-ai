@@ -23,6 +23,7 @@ operations:
     - drh_get_schedule_by_job
     - drh_get_aggs_schedule
     - drh_get_automation_log
+    - drh_search_automation_logs
   calculate:
     - drh_calculate_schedule_times
 maxSteps: 5

@@ -12,7 +12,9 @@ import { createRenderStatsTool } from "../agents/render-stats.js";
 import { createRenderViewDashboardTool } from "../agents/render-dashboard.js";
 import {
   getActiveClient,
-  fetchAccessibleClients,
+  listCallerTenants,
+  activeTenantPreamble,
+  activeTenantSubAgentLine,
   createTenantSwitchTool,
 } from "../mcp/tenant.js";
 import {
@@ -141,6 +143,9 @@ chatRoutes.post("/:workspaceId/chat", async (c) => {
     workspaceId,
   );
   const clientRef = { current: activeClient?.id };
+  // The active tenant's NAME, kept beside the id cell (a mid-turn switch updates both) for the
+  // sub-agents' active-tenant line.
+  const tenantNameRef = { current: activeClient?.name };
 
   // Load MCP tools if workspace has MCP connections configured.
   //
@@ -214,7 +219,11 @@ chatRoutes.post("/:workspaceId/chat", async (c) => {
   // relative ranges ("this month", "last 30 days") into a past window that returns
   // zero rows for present-day data. Prefixed to the base prompt so it
   // leads the composed router prompt (buildRouterSystemPrompt puts base first).
-  systemPrompt = `${currentDatePreamble()}\n\n${systemPrompt}`;
+  // After it, the conversation's active tenant, per turn like the date: without it a
+  // question naming that tenant ("interactions in the Acme client") reads as a tenant
+  // to resolve, and the model detoured through a cluster-admin client lookup.
+  const tenantLine = activeClient ? `${activeTenantPreamble(activeClient)}\n\n` : "";
+  systemPrompt = `${currentDatePreamble()}\n\n${tenantLine}${systemPrompt}`;
 
   // Resolve the active tool-exposure tier (see docs/architecture.md). Tier 2
   // (category-discovery) chat-route wiring is still deferred — for workspaces
@@ -271,6 +280,12 @@ chatRoutes.post("/:workspaceId/chat", async (c) => {
           }
           return filtered;
         },
+        {
+          activeTenantLine: () =>
+            clientRef.current && tenantNameRef.current
+              ? activeTenantSubAgentLine({ id: clientRef.current, name: tenantNameRef.current })
+              : undefined,
+        },
       );
     }
 
@@ -285,18 +300,21 @@ chatRoutes.post("/:workspaceId/chat", async (c) => {
   // the router's own toolset, both tiers), NOT an mcp-rpi tool: RBAC validation +
   // per-conversation persistence live server-side, so mcp-rpi's read-only write-
   // gate never touches it. Gated on an RPI connection (tenant = an RPI concept).
-  // Its RBAC list is fetched as the caller (user token + this request's instance).
+  // Its RBAC list is the caller's tenants: as the caller (user token + this request's
+  // instance), else — no caller token — through the RPI MCP server's own
+  // get_user_client_list, as the orchestrator's tenant gate asks.
   if (config.mcp?.some((m) => m.name === "rpi")) {
     tools.set_active_tenant = createTenantSwitchTool({
       conversationId,
       userId: tenantUserId,
       workspaceId,
-      listClients: () => fetchAccessibleClients(userRpiToken, userRpiUrl),
+      listClients: () => listCallerTenants(userRpiToken, userRpiUrl, async () => mcpTools),
       // Apply the switch to the rest of THIS turn: the MCP execute wrappers read
       // clientRef.current at call time, so subsequent RPI calls this turn use the
       // just-switched X-ClientID (not just the next turn's store read).
-      onSwitch: (clientId) => {
+      onSwitch: (clientId, name) => {
         clientRef.current = clientId;
+        tenantNameRef.current = name;
       },
     });
   }

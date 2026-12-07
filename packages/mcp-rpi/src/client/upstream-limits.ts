@@ -11,6 +11,14 @@
  * reported as "timed out".
  */
 export const UPSTREAM_TIMEOUT_MS = 60_000;
+
+/**
+ * The ceiling for a write (POST/PATCH/PUT/DELETE) that passes its own AbortSignal —
+ * the authoring tools, whose RPI writes run long (a selection-rule DELETE is ~50 s
+ * server-side). Still under the 220 s tool budget; the caller's signal sets the
+ * actual deadline. Reads keep UPSTREAM_TIMEOUT_MS whatever signal they pass.
+ */
+export const UPSTREAM_WRITE_TIMEOUT_MS = 210_000;
 export const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 export interface BoundedResponse {

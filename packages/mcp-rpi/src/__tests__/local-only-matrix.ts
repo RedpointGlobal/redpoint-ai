@@ -1,6 +1,9 @@
 /**
- * The local-only rule's matrix: which Origin and Host values pass (used by
- * local-only.test.ts). Allowed: what native clients and local pages send (measured: no
+ * The local-only rule's matrix: which Origin and Host values pass. Shared by
+ * mcp-rpi's test (local-only.test.ts) and the orchestrator's mirror test
+ * (the headless line's apps/server/src/__tests__/local-only-sync.test.ts, reading
+ * this file at the pinned commit), so both copies meet the
+ * same cases. Allowed: what native clients and local pages send (measured: no
  * Origin from Claude Code, mcp-remote, the MCP SDK, curl; .NET's expanded IPv6
  * loopback Host). Refused: everything else, "null", malformed values and a
  * DNS-rebinding Host included.

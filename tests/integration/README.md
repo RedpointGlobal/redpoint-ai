@@ -7,18 +7,16 @@ wall-time, non-determinism would flake CI).
 ## Run
 
 ```bash
-# Stack must be up (bun run dev) and the "RedpointAI" workspace seeded (default seed).
+# Stack must be up (bun run dev) with the seeded workspaces.
 # The workspace is resolved BY NAME at suite startup — no UUID to thread in.
+# Required in the environment: the root .env's RPI_INTEGRATION_API_URL,
+# RPI_OAUTH_CLIENT_ID / _SECRET and RPI_PROXY_USER / _PASS (the chain pre-flight
+# signs in with them) and EVAL_COUNT_RULE_NAME (below).
 bun run test:accuracy-evaluation
 
 # Optional:
-ACCURACY_EVALUATION_WORKSPACE_NAME=RedpointAI  # benchmark target (default "RedpointAI"); resolved to
+ACCURACY_EVALUATION_WORKSPACE_NAME="Redpoint Interaction"  # benchmark target (default); resolved to
                                                # an id via GET /api/v1/workspaces. A missing target
-> **`bun run test` does not run this suite.** It filters per workspace package and never reaches
-> `tests/integration/`, so routing accuracy is invisible to the default suite — these files once
-> failed to even import for an entire release stretch while every `bun run test` stayed green. Run
-> `bun run test:accuracy-evaluation` when routing, tiers, dispatch or grounding could be affected.
-
                                                # THROWS (RED) — the suite never silent-skips to green.
 ACCURACY_EVALUATION_THRESHOLD=0.8           # pass-rate floor (default 0.8 — at N=1, effectively 1.0)
 ACCURACY_EVALUATION_API_KEY=rpai_...        # required unless server has AUTH_REQUIRED=false
@@ -28,13 +26,34 @@ ACCURACY_EVALUATION_FORCE_FAIL_ID=<id>      # probe: forces named scenario to fa
 # Probe-paced quota gate (default ON; see "Probe-paced quota gate" section)
 ACCURACY_EVALUATION_PROBE_PACE=TRUE         # default TRUE; set FALSE to disable
 ACCURACY_EVALUATION_GATE_PCT=0.9            # default 0.9 (0.0-1.0; 1.0 = strict reset=0)
+
+# The count scenario's fixture (required for a full run; never put it in a committed file):
+EVAL_COUNT_RULE_NAME='<rule name>'          # the EXACT name of a Standard selection rule in your
+                                            # tenant (long-lived, no date criterion). Its id is
+                                            # resolved at startup; the scenario counts ONLY that
+                                            # rule. Unset or no exact Standard match = the scenario
+                                            # FAILS, naming this setting.
 ```
 
-**One-tier suite (2026-05-28):** every scenario runs once (N=1). Coverage
+> **`bun run test` does not run this suite.** It filters per workspace package and never reaches
+> `tests/integration/`, so routing accuracy is invisible to the default suite. Run
+> `bun run test:accuracy-evaluation` when routing, tiers, dispatch or grounding could be affected.
+
+**One-tier suite:** every scenario runs once (N=1). Coverage
 beats stochastic statistical confidence at this gate. Humans never burst
 the same query 5-10× in a minute; N>1 + a threshold gate lets one-in-five
 flakes pass averaged out. Single-N catches what would otherwise be smoothed
 — the fix lands at the underlying agent / SKILL.md instead.
+
+## Retries and the run summary
+
+At the end of each suite, every scenario that failed its first attempt runs twice
+more (`tests/integration/eval-run.ts`). A scenario that fails all three is
+**failing** (a regression to look at); one that passes a retry is **flaky** (noise to
+watch). The scenario's own test keeps its first-attempt verdict, and the suite prints
+one summary line — pass / failing / flaky / skipped — naming each one. Judging is
+`tests/integration/judge.ts`, the one judge the routing eval and the opt-in
+robustness eval (`tests/robustness-eval/`) share.
 
 ## What it tests
 
@@ -44,46 +63,33 @@ Two sibling test files, both gated by `RUN_ACCURACY_EVALUATION=1`:
   scenario sends a prompt via the real chat endpoint, captures the
   workspace trace, asserts the agent dispatched to `expectedSkill`
   (via `allDispatches.includes` — accepts LLM-typo self-corrections;
-  reports `firstDispatchDeviations` as a side metric). 57 RPI scenarios
-  (plus 9 Data Readiness Hub scenarios in the DRH workspace) cover, among
-  others, list-class verbs, the count-routing fix guard, 4 Tier-A
-  domain-recognition / sub-skill scenarios (v1.1.4), and 2 misrouting
-  guards for the SKILL.md authoring discipline
-  (`routing-audience-via-interaction`, `routing-interaction-run-counts`).
+  reports `firstDispatchDeviations` as a side metric). 57 RPI and 15
+  Data Readiness Hub scenarios.
 
-- **`chain.test.ts`** — 5 name-prompted list → get-by-name chains
-  (v1.1.3). `beforeAll` runs a one-shot cache pre-flight per cacheKey
-  (`clients` / `audiences` / `interactions` / `selectionRules`) and
-  reads the first record's name directly from the RPI Integration API
-  JSON (Option B — no markdown scraping, zero LLM coupling).
+- **`chain.test.ts`** — name-prompted list → get-by-name chains (8
+  scenarios). `beforeAll` runs a one-shot cache pre-flight per cacheKey
+  and reads the first record's name from the MCP server's list tool
+  (structured JSON, no LLM).
   Each scenario then prompts the agent
   with that discovered name and asserts **Path A** — dispatch + name in
-  response text + a matching `rpi__get_<entity>_by_(name|id)` call in
+  response text + a matching get-by-name / get-by-id call of that product
+  (`rpi__get_<entity>_by_(name|id)`, `drh__drh_get_<entity>_by_id`) in
   `subAgentToolCalls` with the cached name in the args. Workspace-empty
-  for an entity type → scenario logs SKIP (never fails). The setup reads
-  with the service account's token; the client chain seeds from the
-  caller's own tenants. A key whose setup read fails fails only its own
-  chain. Reading a client by name is a cluster-admin read (refused for a
-  non-admin login), so that chain is judged on its route and its call, not
-  on the reply repeating the name.
+  for an entity type → scenario logs SKIP (never fails).
 
-The Path A tool-call assertion is powered by **v1.4 minimal sub-agent
-telemetry** (`packages/skills/src/router.ts` — `createSkillRouterTool`
-returns a `subAgentToolCalls` summary flattened across all steps; parent's
-existing `execute_skill` trace event auto-serializes it). This skips the
-full v1.5 (AsyncLocalStorage + agentLayer marker) approach; return-field
-propagation is enough for current chain-test needs.
+The Path A tool-call assertion reads the `subAgentToolCalls` summary that
+`createSkillRouterTool` (`packages/skills/src/router.ts`) returns.
 
 ## Volume (N=1)
 
 | File | Scenarios | N | LLM calls |
 |---|---|---|---|
-| `routing.test.ts` | 14 | 1 | 14 |
-| `chain.test.ts`   | 4 | 1 | 4 |
-| Cache pre-flight (chains)  | 4 | — | 0 (direct RPI API, no LLM) |
-| **Total** | **18** | — | **~18** |
+| `routing.test.ts` | 72 (57 RPI + 15 DRH) | 1 | 72 |
+| `chain.test.ts`   | 8 | 1 | 8 |
+| Cache pre-flight (chains)  | one list call per cache key | — | 0 (MCP list tools, no LLM) |
+| **Total** | **80** | — | **~80** |
 
-Typical wall: 10-15 min depending on Azure latency and per-scenario p50.
+Typical wall: about 10 min, depending on Azure latency.
 
 ## Probe-paced quota gate
 
@@ -95,10 +101,9 @@ If the remaining-tokens fraction is below `ACCURACY_EVALUATION_GATE_PCT`
 fire. Self-tunes per-deployment — portable across dev / staging / prod tiers
 with zero edits.
 
-**Why:** RP_AI's web users share the same Azure deployment as the eval
-suite. Without probe-pace, an eval run during peak contention can hit
-sustained 429s on chain. Probe-pace lets the eval observe live bucket
-state and pace itself — same protection the production product needs.
+**Why:** on a deployment the eval shares with other traffic, a run during
+peak contention can hit sustained 429s. Probe-pace lets the eval observe
+live bucket state and pace itself.
 
 **Direct-Azure path:** the probe hits Azure directly (Path 2), not through
 the RP_AI chat route. Reads `AZURE_OPENAI_RESOURCE_NAME`,
@@ -133,20 +138,18 @@ NOT a gate — work is already bounded by:
 - Sub-agent `maxRetries: 2` retry-after waits
 
 The 1h cap catches only genuinely hung work that the natural bounds didn't
-catch. The prior `PER_RUN_CANCEL_MS = 100s` + `OUTER_TIMEOUT_PER_N_MS × N`
-pair was arbitrary and nearly bit at stress (`audiences-with-counts-gt-0`
-p95 hit 100.2s, touching the per-run cancel ceiling); dropped 2026-05-28.
+catch.
 
 Per-iteration error trap in `runN`'s `failFactory` keeps one timeout or
 provider 429-after-retries from killing remaining iterations.
 
-## Scope (post v1.1.1 scrub)
+## Scope
 
 This framework owns **agent-layer** measurement — dispatch correctness,
 response shape, routing stability across LLM stochasticity, and chain
 plumbing via sub-agent tool-call inspection. Endpoint correctness (list /
 get-by-id / chained tool flows at the API layer) is covered by the RPI MCP
-integration suite at `packages/mcp-rpi/src/__tests__/integration/` and stays
+integration suite on the RPI MCP server's line (`packages/mcp-rpi/src/__tests__/integration/`) and stays
 there; we don't duplicate it.
 
 ## Scenario design discipline
@@ -156,17 +159,9 @@ the generic prompt** (no required entity-specific IDs), OR must
 pre-discover required IDs via cache pre-flight before the prompt fires.
 Tools requiring IDs the prompt doesn't provide will fail by design — not
 because the agent regressed, but because the agent correctly refuses to
-fabricate. v1.1.2.1 scrub dropped 3 scenarios that violated this rule
-(workflowAssociationInstanceId / interactionIds[] / rule ID); kept
-`routing-admin-diagnostics` because `get_cluster_api_error_log` has zero
-required params.
+fabricate.
 
-For chain tests, pattern is: cache pre-flight discovers `{name}` by
-calling the RPI Integration API directly (no agent/LLM), the prompt uses
-the discovered name, and the assertion verifies the agent passed it
-through to a `get_<entity>_by_*` call (via v1.4's `subAgentToolCalls`
-propagation).
-
-v1.5 sub-agent telemetry (full AsyncLocalStorage + `agentLayer` marker)
-stays HOLD. v1.4 (minimal return-field propagation) is the active path —
-sufficient until a future feature needs cross-cutting async telemetry.
+For chain tests, pattern is: cache pre-flight discovers `{name}` through
+the MCP server's list tool (no agent/LLM), the prompt uses the discovered
+name, and the assertion verifies the agent passed it through to a
+`get_<entity>_by_*` call (via `subAgentToolCalls`).

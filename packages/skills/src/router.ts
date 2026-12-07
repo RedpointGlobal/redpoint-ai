@@ -166,12 +166,29 @@ export function subAgentStepSettings(
  * Creates the `execute_skill` meta-tool that the router agent uses
  * to dispatch work to isolated skill sub-agents.
  */
+/**
+ * The marker a dispatched action/hybrid skill's result carries when its sub-agent made NO tool
+ * call: it fetched nothing, so its text is not data. Without it the router presented such a
+ * reply as data ("Here are the interactions in the Acme client:" with nothing under it).
+ */
+export const NO_TOOL_CALL_NOTE =
+  "[No tool was called — this skill fetched NO data. Do not present its reply as results or say \"Here are …\": relay what it says, or act on it (e.g. switch tenant and dispatch again).]";
+
+export interface SkillRouterOptions {
+  /**
+   * The conversation's active-tenant line, read at dispatch time (a mid-turn switch shows), for
+   * the sub-agents that take a tenant (`clientIdFoundation`). Undefined → no active tenant.
+   */
+  activeTenantLine?: () => string | undefined;
+}
+
 export function createSkillRouterTool(
   registry: SkillRegistry,
   model: LanguageModel,
   getToolsForSkill: (
     mcpToolFilter?: string[],
   ) => Promise<Record<string, Tool>>,
+  options: SkillRouterOptions = {},
 ): Tool {
   return {
     description:
@@ -190,7 +207,7 @@ export function createSkillRouterTool(
         operation: {
           type: "string",
           description:
-            "Optional operation class (e.g. \"list\", \"get\", \"workflow\") — narrows the sub-agent's tool exposure when the skill's catalog entry shows an Operations: line. Pick the operation that matches the verb in the user's prompt. Omit to give the sub-agent the full tool surface.",
+            "Optional operation class (e.g. \"list\", \"get\", \"workflow\") — narrows the sub-agent's tool exposure when the skill's catalog entry shows an Operations: line. Pick the operation that matches what the user asks for (Routing Guideline 11). Omit to give the sub-agent the full tool surface.",
         },
       },
       required: ["skillName", "input"],
@@ -256,7 +273,7 @@ export function createSkillRouterTool(
         skill.type === "expert"
           ? `${GROUNDING_PREAMBLE}\n\n${skill.instructions}`
           : skill.clientIdFoundation
-            ? `${CLIENTID_FOUNDATION}\n\n${skill.instructions}`
+            ? `${tenantLine(options.activeTenantLine?.())}${CLIENTID_FOUNDATION}\n\n${skill.instructions}`
             : skill.instructions;
       // The sub-agent that does relative-date math (e.g. rpi-interactions
       // resolving "last 30 days") needs the current date too. Prepend it ONLY to
@@ -321,10 +338,14 @@ export function createSkillRouterTool(
           }),
       });
 
+      // A tool-using skill whose sub-agent called nothing fetched nothing: say so in the result,
+      // so its words (e.g. "I need to switch to that tenant") can't be presented as data.
+      const calledTools = (steps ?? []).some((step) => (step.toolCalls ?? []).length > 0);
+      const noToolCall = skill.type !== "expert" && !calledTools;
       return {
         skillName: skill.name,
         skillType: skill.type,
-        result: text,
+        result: noToolCall ? `${NO_TOOL_CALL_NOTE}\n\n${text}` : text,
         toolCallCount: toolCalls?.length ?? 0,
         stepCount: steps?.length ?? 0,
         // Sub-agent's OWN token usage (generation-7 instrumentation), aggregated
@@ -374,6 +395,11 @@ export function createSkillRouterTool(
       };
     },
   };
+}
+
+/** The active-tenant line, then a blank line — or nothing when there is no active tenant. */
+function tenantLine(line: string | undefined): string {
+  return line ? `${line}\n\n` : "";
 }
 
 /**
@@ -439,7 +465,7 @@ export function buildRouterSystemPrompt(
         `2. **Action skills** execute tasks via tools — use them when the user wants to create, modify, or interact with systems.\n` +
         `3. **Hybrid skills** can both advise and act — use them when the task requires both understanding and execution. A hybrid skill's description names broad domains; assume any operation in those domains routes to it (e.g., a "list X" or "find X by Y" request maps to the hybrid skill that covers X's domain).\n` +
         `4. **NEVER ask the user for permission to call execute_skill.** The user's request IS the permission. Do not say "would you like me to..." — just dispatch. Asking is a stall; users want answers, not consent prompts.\n` +
-        `5. **Domain-knowledge questions go to the \`(knowledge)\` skill — never answer them from your own knowledge.** Any question about an RPI *concept* or building campaigns with it — definitional ("what is an interaction / audience / selection rule"), explanatory ("how does X work"), or design/strategy ("how do I build X", "what's the best way to Y") — MUST **dispatch via execute_skill to the skill marked \`(knowledge)\`** when one is listed. Do NOT answer such a question from general/parametric knowledge, and do NOT paraphrase it from these inlined notes: the \`(knowledge)\` skill's curated body is the only authoritative source. A confident answer from the wrong source is worse than a thin one from the right source — so route it. Answer *inline* ONLY for cross-cutting **foundation house-style**: client/tenant (\`clientId\`) handling, folder lookups, the bare terminology mapping itself (e.g. "segment" = selection rule), and display/error conventions. A \`(knowledge)\` skill is tool-less: it returns an answer, never performs an operation.\n` +
+        `5. **Domain-knowledge questions go to the \`(knowledge)\` skill — never answer them from your own knowledge.** Any question about an RPI *concept* or building campaigns with it — definitional ("what is an interaction / audience / selection rule"), explanatory ("how does X work"), or design/strategy ("how do I build X", "what's the best way to Y") — MUST **dispatch via execute_skill to the skill marked \`(knowledge)\`** when one is listed. Do NOT answer such a question from general/parametric knowledge, and do NOT paraphrase it from these inlined notes: the \`(knowledge)\` skill's curated body is the only authoritative source. A confident answer from the wrong source is worse than a thin one from the right source — so route it. Answer *inline* ONLY for cross-cutting **foundation house-style**: client/tenant (\`clientId\`) handling, identifier typing (which ids are numeric and which are strings), folder lookups, the bare terminology mapping itself (e.g. "segment" = selection rule), and display/error conventions. A \`(knowledge)\` skill is tool-less: it returns an answer, never performs an operation.\n` +
         `   **This applies to ANY question about the RPI *product*, not only campaign concepts** — its administration, deployment, infrastructure, networking, security/SSO, backup/disaster-recovery, licensing, and pricing all route to the \`(knowledge)\` skill too. **Backstop:** if you do NOT dispatch an RPI-product question for any reason, do NOT answer it from general/training knowledge — say plainly it is not in the curated RPI knowledge and point the user to Redpoint Global documentation or support. Only genuinely **non-RPI** general-knowledge questions may be answered directly.\n` +
         `6. Any request that mentions specific data the user has ("my X", "list X", "count X", "show me X by Y") is an OPERATION, not knowledge — dispatch via execute_skill.\n` +
         `7. You may chain: answer from your knowledge first, then dispatch an action skill to implement.\n` +
@@ -449,7 +475,7 @@ export function buildRouterSystemPrompt(
         `   - **Broad** ("what can you do?", "what skills do you have?"): enumerate the domains in the catalog.\n` +
         `   - **Verb-specific** ("what can I create?", "what can I run?", "what can I delete?", "what can I update?"): scan the \`Tools:\` lines directly for tool names matching the verb (e.g., \`create_*\`, \`run_*\`, \`delete_*\`, \`update_*\`). LEAD your answer with the matching tools as the primary capabilities — do not bury them inside a domain overview, and do not pivot to negating other entities. If only one tool matches (e.g., only \`create_folder\` matches "create"), say so positively and stop. If none match, say plainly: "That's not exposed by the connected MCP server today."\n` +
         `   The Domain Knowledge sections describe RPI concepts broadly — many concepts are knowledge-only with no operational tool support. Do NOT promise operations you cannot deliver, do not hedge, do not invent constraints, do not claim to have tried it.\n` +
-        `11. **When a skill's catalog entry shows an \`Operations:\` line, pass the \`operation\` argument to \`execute_skill\`.** Pick the operation whose name matches the verb in the user's prompt — e.g., a "list X" prompt → \`operation: "list"\`; "get X by name/id" → \`operation: "get"\`; "run workflow / activate / poll status" → \`operation: "workflow"\`. **Intent beats the surface verb:** a request that filters or ranks by a *metric* — "with counts > 0", "non-zero counts", "size > N", "more than M records", "biggest/largest" — is a COUNT intent → \`operation: "count"\` (when the skill offers it), even when the leading word is "list" (e.g. "list selection rules with counts > 0" → \`operation: "count"\`, NOT \`"list"\`). The \`list\` operation cannot compute counts, so a count predicate routed to \`list\` will fail to deliver. The sub-agent receives a narrower tool list and a smaller prompt (faster + cheaper). If unsure, omit \`operation\` and the sub-agent gets the full tool surface — a safe but slower fallback. Never invent operation names; only pass values that appear on the catalog's \`Operations:\` line.`,
+        `11. **When a skill's catalog entry shows an \`Operations:\` line, pass the \`operation\` argument to \`execute_skill\`.** Pick the operation whose name matches WHAT THE USER WANTS BACK (the verb is only a hint) — e.g., a "list X" prompt → \`operation: "list"\`; "get X by name/id" → \`operation: "get"\`; "run workflow / activate / poll status" → \`operation: "workflow"\`. **Intent beats the surface verb:** a request that filters or ranks by a *metric* — "with counts > 0", "non-zero counts", "size > N", "more than M records", "biggest/largest" — is a COUNT intent → \`operation: "count"\` (when the skill offers it), even when the leading word is "list" (e.g. "list selection rules with counts > 0" → \`operation: "count"\`, NOT \`"list"\`). The \`list\` operation cannot compute counts, so a count predicate routed to \`list\` will fail to deliver. Likewise name the RESULT, not the noun or verb that frames it: asking for the logs of a run or instance → the op named for logs (not \`instance\`); asking which types, kinds or definitions are available to build with → the op named for definitions (not \`list\`); a yes/no status question — is it up, is it healthy, any alerts — → the availability/status op (an \`overview\` op is for an explicitly requested overview). The sub-agent receives a narrower tool list and a smaller prompt (faster + cheaper). If unsure, omit \`operation\` and the sub-agent gets the full tool surface — a safe but slower fallback. Never invent operation names; only pass values that appear on the catalog's \`Operations:\` line.`,
     );
   }
 

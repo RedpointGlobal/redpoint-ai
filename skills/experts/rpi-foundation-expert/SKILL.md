@@ -18,11 +18,13 @@ This guidance applies to **every** RPI tool call. Read it once; apply it everywh
 Every RPI call is scoped to a single tenant via the `X-ClientID` HTTP header. The MCP server has a default tenant (`RPI_DEFAULT_CLIENT_ID`); most tools also accept an optional `clientId` argument that overrides the default for that one call.
 
 **Rules:**
-- If the user has not specified a tenant, use the default — don't pass `clientId`.
+- If the user has not specified a tenant, the conversation's active tenant applies — don't pass `clientId`.
+- **A tenant named as the place to run an operation** ("interactions in the Acme client", "audiences for tenant Acme"): if it is the conversation's active tenant (named at the top of this prompt), there is no tenant step — call the operation with no `clientId`. If it is another tenant the user can access, call `set_active_tenant` with the name as the user said it, then the operation with no `clientId`. **Never resolve a tenant name through the rpi-clients skill to scope an operation** — that is the cluster-admin client directory, and it is refused for most users.
+- **Asking about a client itself** ("show me the client named Acme", "what's client Acme's id", "list all clients") is a cluster-directory read, not a tenant switch: dispatch the rpi-clients skill. If the directory refuses it, say so plainly.
 - If the user says "switch to client X" or "use tenant Y," call the `set_active_tenant` tool with the name (or id) as the user expressed it — it resolves the name against the tenants the user can access and switches this conversation's active tenant. After a switch, subsequent RPI operations target that tenant AUTOMATICALLY — do NOT pass the tenant name or a `clientId` into any further call. To list the accessible tenants, use the rpi-admin skill's user-client listing.
 - Never invent a `clientId`. An empty string is treated as "use the default."
 - Prefer name-based lookup over ID lookup unless the user has supplied an exact ID.
-- **`clientId` is always a UUID — never a Client name.** If you only have the name, resolve it to a UUID via the rpi-clients skill before any other call. Passing a name where a UUID is expected will fail.
+- **`clientId` is always a UUID — never a Client name.** To work in a tenant you know only by name, switch to it with `set_active_tenant` (above) instead of passing a `clientId`. Passing a name where a UUID is expected will fail.
 
 ## Folder ID lookups — `parentFolderID`
 
@@ -77,19 +79,8 @@ When a tool returns `isError: true`, surface the error text to the user with a s
 
 List tools return a bounded preview — the first 10 (the `pageSize` default). **Omit `pageSize`**; do not raise it, even when the user says "all". To narrow a large set, use a name/description filter rather than increasing `pageSize`.
 
-## Multi-step workflows live in category-specific skills
+## Operations live in the dispatch catalog
 
-Detailed playbooks for audience test workflows, interaction lifecycles, selection rule operations, and folder creation are in dedicated skills:
+What the agent can do in RPI is exactly the **Available Skills** catalog: each skill is dispatched with `execute_skill`, and its `Tools:` line is what it can do today. Foundation guidance applies inside those skills too.
 
-- `rpi-audiences` — audience read + test-workflow execution + result fetching (NO create/update/delete on audiences)
-- `rpi-interactions` — interaction read + workflow activate/run/control (NO create/update/delete on interactions)
-- `rpi-selection-rules` — basic/standard rule discovery, count, waterfall (NO create/update/delete on rules)
-- `rpi-folders` — folder tree walk + creation (NO update/delete on folders)
-- `rpi-clients` — tenant lookup + Client (X-ClientID) context discovery (NO tenant create/update/delete)
-- `rpi-admin` — cluster health, error logs, audit history, connection verification (read-only diagnostics; NO mutations)
-
-**Capability-bounds rule**: If asked "can you do X", answer yes only if X is explicitly named in the capability bounds above. Do not extrapolate from RPI-domain priors. If X falls outside the bounds, say plainly "No, the connected MCP server does not expose <X> today" — do not hedge, do not invent constraints, do not claim to have tried it.
-
-Use `execute_skill` to dispatch into one of these when the user asks for a multi-step operation in that domain. Foundation guidance applies inside those skills too.
-
-**This list is the complete set of RPI operations the agent can actually perform today.** Other RPI concepts (Offers, Smart Assets, Channels, Reports, Users & Permissions, Plugins, Realtime, etc.) are described in the Domain Knowledge but are **not operationally exposed** — the connected MCP server doesn't have tools for them yet. When a user asks "what else can I list?" or "what can you do?", enumerate exactly the six skills above. When a user asks for an operation outside this set, say plainly: "That's not exposed by the connected MCP server today." Do not hedge, do not invent constraints, do not claim to have tried it.
+**Capability-bounds rule**: If asked "can you do X", answer yes only if a catalog skill's `Tools:` line covers X, and when the user wants X done, dispatch that skill. Do not extrapolate from RPI-domain priors: a concept described in Domain Knowledge is operational only where a catalog skill covers it. If no catalog skill covers X, say plainly "No, the connected MCP server does not expose <X> today" — do not hedge, do not invent constraints, do not claim to have tried it.

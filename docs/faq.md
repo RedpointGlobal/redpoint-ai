@@ -33,7 +33,7 @@ RedpointAI sits on top of your existing RPI instance. It wraps RPI's Integration
 - **Natural-language access to RPI** -- ask questions like "How many VIP customers do we have?" instead of navigating the RPI UI
 - **Multi-step workflow automation** -- chain together audience creation, campaign execution, and reporting in a single conversation
 - **Domain expertise on demand** -- built-in expert skills for audience strategy, campaign design, data architecture, and realtime decisioning
-- **Token-efficient orchestration** -- the skill router keeps costs low by exposing a compact catalog (~500 tokens) instead of 30+ tool definitions (~15k tokens)
+- **Token-efficient orchestration** -- the skill router keeps costs low by exposing a compact catalog (~500 tokens) instead of every tool definition (the RPI MCP server lists 198)
 - **Provider flexibility** -- use Anthropic, OpenAI, Google, Azure, or Ollama depending on your requirements and compliance needs
 
 ### Q: What is the licensing model?
@@ -56,7 +56,7 @@ RP_AI is an OSS source project for engineers. The codebase ships with JWT/OIDC a
 
 Both paths start from a clone + `bun install`; the footprint differs from there:
 
-- **Code contributor** (run the stack) — Bun ≥ 1.3.0, Node ≥ 22.6, an LLM API key, optionally an RPI instance for MCP.
+- **Code contributor** (run the stack) — Bun ≥ 1.3.0, Node ≥ 22.6, an LLM API key, your RPI instance (sign-in and the RPI tools use it).
 - **Agent developer** (build the MCP binary) — Bun to build; the compiled binary is self-contained (no Bun/Node needed to run it), plus an MCP client that can speak to `http://localhost:3002/mcp`.
 
 ### Q: How do I install and run locally?
@@ -67,12 +67,14 @@ Two paths, both from one clone — pick yours:
 ```bash
 curl -fsSL https://bun.sh/install | bash    # one-time, if Bun missing
 git clone https://github.com/RedpointGlobal/redpoint-ai.git
-cd redpoint-ai && bun install && bun run dev
+cd redpoint-ai && bun install
+cp .env.example .env    # set AUTH_SECRET (or AUTH_REQUIRED=false for local dev) and one LLM provider
+bun run dev
 ```
 
-**Agent developer** (build the standalone MCP binary): clone + `bun install`, then `cd packages/mcp-rpi && bun run build:linux` (or `build:windows`), run the binary, and point your MCP client at `http://localhost:3002/mcp`. See [Standalone MCP Server](rpi-mcp-server.md) for details.
+**Agent developer** (build the standalone MCP binary): clone + `bun install`, then `cd packages/mcp-rpi && bun run build:all && bun run release:zip`, extract the zip for your OS, copy its `.env.example` to `.env` and fill it in, start the launcher, and point your MCP client at `http://localhost:3002/mcp`. See [Standalone MCP Server](rpi-mcp-server.md) for details.
 
-`cp .env.example .env` first and add at least `ANTHROPIC_API_KEY`. The server lazy-bootstraps the SQLite schema and seeds default workspaces on first start. See [Getting Started](getting-started.md) for the full contributor walkthrough.
+In `.env`, fill in one LLM provider (Azure OpenAI, or `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) and `AUTH_SECRET` (`openssl rand -base64 32`) — or set `AUTH_REQUIRED=false` for local dev; with auth on and no `AUTH_SECRET` the server refuses to start. The server lazy-bootstraps the SQLite schema and seeds default workspaces on first start. See [Getting Started](getting-started.md) for the full contributor walkthrough.
 
 ### Q: What environment variables are required?
 
@@ -80,10 +82,12 @@ At minimum, you need one LLM provider key. The root `.env.example` is the refere
 
 | Block | Variables | Notes |
 |-------|-----------|-------|
-| LLM provider (one required) | `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_RESOURCE_NAME` (+ `DEPLOYMENT_ID`, `API_VERSION`) | Seed precedence: Azure → Anthropic → OpenAI. Single-key alternatives: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`. |
-| App auth | `AUTH_REQUIRED` (`false` dev default), `AUTH_SECRET` | `AUTH_SECRET`: generate with `openssl rand -base64 32` |
-| RPI | `RPI_INTEGRATION_API_URL`, `RPI_OAUTH_CLIENT_ID`/`_SECRET`, `RPI_DEFAULT_CLIENT_ID`, `RPI_PROXY_USER`/`_PASS`/`_ENABLED` | Your on-premises RPI instance + tenant + optional proxy service account |
-| DRH | `DRH_API_URL`, `DRH_DEFAULT_CLIENT_ID`, `DRH_DEFAULT_DATABASE_ID`, `DRH_PROXY_USER`/`_PASS` | `DRH_API_URL` is also the provisioning switch — unset means no DRH card |
+| LLM provider (one required) | `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_RESOURCE_NAME` + `AZURE_OPENAI_DEPLOYMENT_ID` (optional: `AZURE_OPENAI_API_VERSION`) | Seed precedence: Azure → Anthropic → OpenAI. Single-key alternatives: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`. |
+| App auth | `AUTH_REQUIRED` (default `true`; `false` for local dev), `AUTH_SECRET` | `AUTH_SECRET`: generate with `openssl rand -base64 32` |
+| RPI | `RPI_INTEGRATION_API_URL`, `RPI_OAUTH_CLIENT_ID`/`_SECRET`, `RPI_DEFAULT_CLIENT_ID`, `RPI_PROXY_USER`/`_PASS` | Your RPI instance + tenant; the proxy login is your own, used when `AUTH_REQUIRED=false` |
+| DRH | `DRH_API_URL`, `DRH_DEFAULT_CLIENT_ID`, `DRH_DEFAULT_DATABASE_ID`, `DRH_PROXY_USER`/`_PASS` | `DRH_API_URL` is also the provisioning switch — unset means no DRH card. The DRH login is shared: every user reaches DRH as it (the app doesn't pass a user's sign-in to DRH) |
+
+Every other setting has a default; [Getting Started](getting-started.md#optional-settings) lists them.
 
 ### Q: How do I verify the platform is working?
 
@@ -91,7 +95,7 @@ The fastest path is `bun run check` (verifies install invariants — Bun version
 
 ```bash
 bun run check              # default
-bun run check --running    # also curl the three live health endpoints (run after `bun run dev`)
+bun run check --running    # also curl the four live health endpoints (run after `bun run dev`)
 ```
 
 For a more granular look, hit the underlying endpoints directly:
@@ -99,15 +103,17 @@ For a more granular look, hit the underlying endpoints directly:
 ```bash
 # Health check
 curl http://localhost:3000/api/v1/health
-# Expected: {"status":"ok","version":"0.1.0","runtime":"bun",...}
+# Expected: {"status":"ok","version":"7.200","runtime":"bun",...}
 
-# List configured providers
+# With AUTH_REQUIRED=true (the default), the next two need -H "Authorization: Bearer <api key>"
+
+# List providers
 curl http://localhost:3000/api/v1/providers
-# Expected: array of providers with configured:true
+# Expected: array of providers, each with configured true/false
 
-# List workspaces (auto-seeded: Redpoint Interaction + Data Readiness Hub)
+# List workspaces (auto-seeded)
 curl http://localhost:3000/api/v1/workspaces
-# Expected: array with 1 default workspace
+# Expected: Redpoint Interaction, plus Data Readiness Hub when DRH_API_URL is set
 ```
 
 Then open `http://localhost:3001` in your browser to access the chat UI.
@@ -127,11 +133,11 @@ RPI_PROXY_PASS=your-service-account-password
 RPI_MCP_HTTP_PORT=3002
 ```
 
-Then start the MCP server (`bun run dev:mcp` or included in `bun run dev`). Add an MCP connection to your workspace configuration pointing to `http://localhost:3002/mcp`. The MCP server will fail to start if `RPI_INTEGRATION_API_URL`, `RPI_OAUTH_CLIENT_ID`, `RPI_OAUTH_CLIENT_SECRET`, or `RPI_DEFAULT_CLIENT_ID` is not set. Callers authenticate via Bearer token (native RPI or OIDC); the optional proxy user is used as a fallback when no per-user token is present — set `RPI_PROXY_ENABLED=false` to force-disable it.
+Then start the MCP server (`bun run dev:mcp` or included in `bun run dev`). The seeded RPI workspace already connects to it. Without `RPI_INTEGRATION_API_URL` or the OAuth client pair (or `RPI_DEFAULT_CLIENT_ID` when `RPI_PIN_CLIENT_ID=true`), the MCP server starts in degraded mode: it registers no RPI tools and its `/health` lists the missing variables. Callers authenticate via Bearer token (native RPI or OIDC); the optional proxy user is used as a fallback when no per-user token is present — set `RPI_PROXY_ENABLED=false` to force-disable it.
 
 ### Q: What workspaces ship by default?
 
-On first run the server seeds two product workspaces and keeps them authoritative: **Redpoint Interaction (RPI)** and **Data Readiness Hub (DRH)**. Both always appear, whether or not their backends are configured — an unconfigured backend simply means that workspace's MCP server isn't reachable.
+On first run the server seeds two product workspaces and keeps them authoritative: **Redpoint Interaction (RPI)** and **Data Readiness Hub (DRH)**. The DRH card appears only when `DRH_API_URL` is set (an RPI-only install sees just the RPI card); a card whose backend is missing a value or unreachable says so on the card.
 
 Their configuration comes from the seed (code) plus the environment, and is rewritten on every boot. There is no supported way to create a workspace or edit one from the UI: anything outside the seeded set is removed on the next restart, so a hand-created workspace would not survive.
 
@@ -145,33 +151,7 @@ A workspace is an isolated agent environment with its own model configuration, s
 
 ### Q: How do I create a workspace?
 
-Via API:
-
-```bash
-curl -X POST http://localhost:3000/api/v1/workspaces \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "Marketing Ops",
-    "description": "Marketing operations agent",
-    "provider": {
-      "type": "anthropic",
-      "model": "claude-sonnet-4-6"
-    },
-    "agent": {
-      "systemPrompt": "You are a marketing operations specialist...",
-      "maxSteps": 25
-    },
-    "mcp": [{
-      "name": "rpi",
-      "transport": "http",
-      "url": "http://localhost:3002/mcp"
-    }],
-    "skills": ["rpi-audiences", "rpi-foundation-expert"],
-    "suggestions": ["Show me all active audiences"]
-  }'
-```
-
-Or via the web UI at `http://localhost:3001`. See [Workspaces](workspaces.md) for full details.
+You don't: the workspaces are seeded from code (see [What workspaces ship by default?](#q-what-workspaces-ship-by-default)). `POST /api/v1/workspaces` answers only in dev mode (`AUTH_REQUIRED=false`), and the seed removes any workspace outside the seeded set on the next restart.
 
 ### Q: What are the workspace configuration options?
 
@@ -182,16 +162,11 @@ Or via the web UI at `http://localhost:3001`. See [Workspaces](workspaces.md) fo
 | `provider.type` | Yes | `anthropic`, `openai`, `google`, `azure-openai`, `ollama` |
 | `provider.model` | Yes | Model identifier (e.g., `claude-sonnet-4-6`) |
 | `provider.apiKey` | No | `${ENV_VAR}` reference only; literal keys are rejected |
-| `provider.baseUrl` | No | Custom endpoint URL |
 | `agent.systemPrompt` | No | Agent instructions (default: "You are a helpful assistant.") |
 | `agent.maxSteps` | No | Max tool-calling iterations, 1-100 (default: 20) |
 | `mcp` | No | Array of MCP server connections |
 | `skills` | No | Array of skill names to enable |
 | `suggestions` | No | Suggested prompts shown in chat UI |
-
-### Q: Can I have multiple workspaces?
-
-Yes. Create as many as you need -- each is independent with its own provider, tools, and skills. Common setups include separate workspaces for marketing ops, customer insights, content management, and system administration.
 
 ### Q: How do I switch between workspaces?
 
@@ -209,7 +184,7 @@ The system prompt (`agent.systemPrompt`) is the instruction set given to the LLM
 
 ### Q: How do workspace-level settings interact with global settings?
 
-Workspace settings override global defaults. For example, if you set `ANTHROPIC_API_KEY` in your `.env` file, all workspaces using the `anthropic` provider type will use that key unless the workspace points at a different env var via `provider.apiKey` (a `${ENV_VAR}` reference — literal keys are rejected, so a secret never lands in the database). Similarly, the default system prompt is used unless the workspace provides its own `agent.systemPrompt`.
+Workspace settings override global defaults. For example, an `openai` or `azure-openai` workspace uses `OPENAI_API_KEY` / `AZURE_OPENAI_API_KEY` from `.env` unless it points at a different env var via `provider.apiKey` (a `${ENV_VAR}` reference — literal keys are rejected, so a secret never lands in the database); the other providers always read their key from the environment. Similarly, the default system prompt is used unless the workspace provides its own `agent.systemPrompt`.
 
 ---
 
@@ -233,7 +208,7 @@ See [Providers](providers.md) for setup instructions for each.
 
 ### Q: How do I configure a provider?
 
-Set exactly one provider's key in the root `.env` for a turnkey run (if multiple are set, Azure wins). Override the model with the provider's model variable (`AZURE_OPENAI_MODEL` / `AZURE_OPENAI_DEPLOYMENT_ID`, `ANTHROPIC_MODEL`, `OPENAI_MODEL`); sensible defaults apply when unset. The seed rewrites each workspace's provider/model from the environment on every boot — configuration is `.env` + seed, not the UI or the API.
+Set exactly one provider's key in the root `.env` for a turnkey run (if multiple are set, Azure wins). On Azure, `AZURE_OPENAI_DEPLOYMENT_ID` names a deployment of gpt-6-luna (version 2026-09-22), which the server checks at startup; Anthropic and OpenAI take `ANTHROPIC_MODEL` / `OPENAI_MODEL` (sensible defaults when unset). The seed rewrites each workspace's provider/model from the environment on every boot — configuration is `.env` + seed, not the UI or the API.
 
 ### Q: Can I use different providers for different workspaces?
 
@@ -245,7 +220,7 @@ No. The seed derives one provider from the environment and applies it to the see
 curl http://localhost:3000/api/v1/providers
 ```
 
-Returns an array of providers showing which ones have API keys configured and their available models.
+Returns an array of providers showing which ones have API keys configured.
 
 ---
 
@@ -263,7 +238,7 @@ A skill is a domain-specific capability defined by a `SKILL.md` file. It package
 
 ### Q: What is the Skill Router and how does it work?
 
-The Skill Router is a token-efficient orchestration pattern that uses a two-tier approach. Instead of giving the agent all 30+ MCP tools (which costs ~15k tokens per request), skills are handled based on type:
+The Skill Router is a token-efficient orchestration pattern that uses a two-tier approach. Instead of giving the agent every MCP tool definition on each request, skills are handled based on type:
 
 **Expert skills** (knowledge-only) are inlined directly into the system prompt as "Domain Knowledge" sections via `buildRouterSystemPrompt()`. The agent answers knowledge questions immediately without any tool call.
 
@@ -287,11 +262,11 @@ Skills come in two roles: **action skills** define the *how* (each wraps one RPI
 
 | Skill | Type | Description |
 |-------|------|-------------|
-| `rpi-audiences` | action | Audiences: list/get/metadata, audience definitions, test-workflow lifecycle |
-| `rpi-interactions` | action | Marketing interactions: list/get, activity tree, workflow run + instance control |
+| `rpi-audiences` | action | Audiences: list/get/metadata, audience definitions, test-workflow status and results |
+| `rpi-interactions` | action | Marketing interactions: list/get, activity tree, workflow run status and history |
 | `rpi-selection-rules` | action | Selection rules (Basic + Standard), count/waterfall/SQL-count runs |
 | `rpi-clients` | action | Client (tenant/cluster) discovery |
-| `rpi-folders` | action | Folder list + create |
+| `rpi-folders` | action | Folder list |
 | `rpi-admin` | action | System health, cluster error log, audit history |
 
 **Expert skills (the *what* — domain knowledge, no tools):**
@@ -301,7 +276,7 @@ Skills come in two roles: **action skills** define the *how* (each wraps one RPI
 | `rpi-foundation-expert` | expert | Cross-cutting essentials for every RPI tool call — client/tenant ID, folder lookups, terminology, display + error conventions. Inlined into every RPI conversation. |
 | `rpi-domain-expert` | expert | Campaign-building domain knowledge — attributes, selection rules (segments), audiences, interactions, and the design strategy behind them. Dispatched on demand: loaded into a sub-agent only on a knowledge-intent hit. |
 
-Two experts ship today: `rpi-foundation-expert` is **inlined** into every RPI conversation (cross-cutting essentials), while `rpi-domain-expert` is **dispatched** — its campaign-building knowledge loads into a sub-agent on demand, costing the parent prompt nothing (see [skills](skills.md)).
+Four experts ship today, two per product: each foundation expert (`rpi-foundation-expert`, `drh-foundation-expert`) is **inlined** into every conversation in its workspace (cross-cutting essentials), while each domain expert (`rpi-domain-expert`, `drh-domain-expert`) is **dispatched** — its knowledge loads into a sub-agent on demand, costing the parent prompt nothing (see [skills](skills.md)).
 
 ### Q: How do I create a custom skill?
 
@@ -334,7 +309,7 @@ You are a specialist in...
 ```
 
 3. Restart the server to load the new skill
-4. Add `"my-custom-skill"` to your workspace's `skills` array
+4. Add `"my-custom-skill"` to its workspace's `skills` list in the seed (`apps/server/src/store/seed.ts`)
 
 The `mcpToolFilter` controls which MCP tools the skill's sub-agent can access. Expert skills omit this field entirely.
 
@@ -351,7 +326,7 @@ The sub-agent runs its task independently, makes tool calls as needed, and retur
 
 ### Q: What is token-efficient orchestration?
 
-Without skills, every request sends all 30+ MCP tool definitions to the LLM (~15k tokens of schema). With the skill router, each request only sends:
+Without skills, every request sends every MCP tool definition to the LLM. With the skill router, each request only sends:
 
 - The skill catalog: ~500 tokens (just names and descriptions)
 - The `execute_skill` tool definition: ~100 tokens
@@ -377,36 +352,7 @@ MCP is an open standard for connecting AI models to external tools and data sour
 
 ### Q: What RPI capabilities are exposed via MCP?
 
-The RPI MCP server (`packages/mcp-rpi`) exposes 197 tools: 44 hand-written tools across 8 domains (49 registered, 5 writes gated) plus 153 read tools generated from RPI's OpenAPI spec. The hand-written domains:
-
-| Domain | Tools | What You Can Do |
-|--------|-------|-----------------|
-| **admin** | 3 | System health, cluster API error log, audit history |
-| **audiences** | 13 | List/get/metadata, audience definitions, run the test-workflow lifecycle + read results |
-| **auth** | 1 | Verify the RPI connection |
-| **clients** | 3 | List and look up clients (tenant/cluster discovery) |
-| **file-system** | 1 | Resolve a file's name/path by GUID |
-| **folders** | 2 | List and create folders |
-| **interactions** | 18 | List/get, walk the activity tree, triggers, run + control workflow instances, next-firing times |
-| **selection-rules** | 8 | List/get (Basic + Standard subtypes), count/waterfall/SQL-count runs, document definitions |
-
-### Q: What are the specific tools available?
-
-**admin:** `get_system_health_availability`, `get_cluster_api_error_log`, `get_cluster_audit_history`
-
-**audiences:** `list_audiences`, `get_audience_by_id`, `get_audience_by_name`, `get_audience_metadata`, `list_audience_definitions`, `get_audience_definition_by_id`, `get_audience_definition_by_name`, `run_audience_test_workflow`, `get_audience_workflow_activity_status`, `get_audience_workflow_block_results`, `get_audience_workflow_results`, `list_audience_test_instances`, `get_audience_execution_results`
-
-**auth:** `verify_connection`
-
-**clients:** `list_clients`, `get_client_by_id`, `get_client_by_name`
-
-**file-system:** `get_file_info_by_id`
-
-**folders:** `list_folders`, `create_folder`
-
-**interactions:** `list_interactions`, `get_interaction_by_id`, `get_interaction_by_name`, `get_interaction_activity`, `get_interaction_trigger`, `get_interaction_available_inputs`, `get_interaction_default_metadata`, `get_interaction_workflows`, `get_interaction_workflow_activities`, `activate_interaction_workflow`, `run_interaction_workflow`, `get_workflow_instance_summary`, `get_interactions_workflow_status`, `get_interaction_workflow_instances`, `control_workflow_instance`, `calculate_interaction_next_firing_times`, `summarize_interaction_runs`, `get_interaction_run_counts`
-
-**selection-rules:** `list_selection_rules`, `get_selection_rule_by_name`, `get_basic_selection_rule_by_id`, `get_standard_selection_rule_by_id`, `run_selection_rule_count`, `run_selection_rule_waterfall`, `get_selection_rule_sql_count_query`, `list_basic_selection_rule_document_definitions`
+The RPI MCP server (`packages/mcp-rpi`) exposes 198 tools: 45 hand-written plus 153 read tools generated from RPI's OpenAPI spec. For the live list, call `tools/list` on the server.
 
 ### Q: How do I connect the MCP server to my RPI instance?
 
@@ -424,21 +370,11 @@ RPI_MCP_HTTP_PORT=3002
 bun run dev:mcp   # Starts MCP server on port 3002
 ```
 
-Then add an MCP connection to your workspace:
-
-```json
-{
-  "mcp": [{
-    "name": "rpi",
-    "transport": "http",
-    "url": "http://localhost:3002/mcp"
-  }]
-}
-```
+The seeded RPI workspace already connects to it.
 
 ### Q: Can I add custom MCP servers beyond RPI?
 
-Yes. The `mcp` array in workspace configuration supports multiple servers. Each gets a unique name for tool namespacing. You can connect any MCP-compatible server:
+Yes. The `mcp` array in a workspace's config (set in the seed, `apps/server/src/store/seed.ts`) supports multiple servers. Each gets a unique name for tool namespacing. You can connect any MCP-compatible server:
 
 ```json
 {
@@ -448,8 +384,8 @@ Yes. The `mcp` array in workspace configuration supports multiple servers. Each 
     {
       "name": "local-tool",
       "transport": "stdio",
-      "command": "/path/to/mcp-server",
-      "args": ["--flag"],
+      "command": "node",
+      "args": ["/path/to/server.js"],
       "env": { "API_KEY": "..." }
     }
   ]
@@ -480,7 +416,6 @@ Common issues and fixes:
 - **Timeout**: RPI instance may be unreachable -- check network connectivity and `RPI_INTEGRATION_API_URL`
 - **Tool filtering**: If `allowedTools` is set in the MCP connection config, only those tools will be available
 
-Check the server logs (`LOG_LEVEL=debug` for verbose output) for detailed connection diagnostics.
 
 ---
 
@@ -488,14 +423,14 @@ Check the server logs (`LOG_LEVEL=debug` for verbose output) for detailed connec
 
 ### Q: What API endpoints are available?
 
-All endpoints are prefixed with `/api/v1` (except `/health` and `/metrics`):
+All endpoints are prefixed with `/api/v1` (except `/metrics`):
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/health` | Health check |
+| `GET` | `/api/v1/health` | Health check |
 | `GET` | `/metrics` | Prometheus metrics |
 | `GET` | `/api/v1/providers` | List configured providers |
-| `GET/POST/PUT/DELETE` | `/api/v1/workspaces` | CRUD workspaces |
+| `GET/POST/PUT/DELETE` | `/api/v1/workspaces` | CRUD workspaces (writes: dev mode only) |
 | `GET/POST/DELETE` | `/api/v1/workspaces/:id/threads` | CRUD threads |
 | `GET/POST` | `/api/v1/workspaces/:wId/threads/:tId/runs` | Create and list runs |
 | `POST` | `/api/v1/workspaces/:id/chat` | Chat (useChat-compatible) |
@@ -506,7 +441,7 @@ See [API Reference](api.md) for full request/response schemas.
 
 ### Q: How does the AG-UI protocol work?
 
-AG-UI (Agent-UI) is an open protocol for streaming agent responses to frontends. RedpointAI uses it over Server-Sent Events (SSE). The event flow for a typical chat request:
+AG-UI (Agent-UI) is an open protocol for streaming agent responses to frontends. RedpointAI uses it over Server-Sent Events (SSE) on the AG-UI stream (`POST .../runs/:runId/stream`). The event flow:
 
 1. `RUN_STARTED` -- agent begins processing
 2. `TEXT_MESSAGE_START` -- assistant message begins
@@ -515,7 +450,7 @@ AG-UI (Agent-UI) is an open protocol for streaming agent responses to frontends.
 5. If tools are called: `TOOL_CALL_START` -> `TOOL_CALL_ARGS` -> `TOOL_CALL_END`
 6. `RUN_FINISHED` -- agent done (or `RUN_ERROR` on failure)
 
-The web UI uses the Vercel AI SDK's `useChat` hook with `DefaultChatTransport`, which handles AG-UI parsing automatically.
+The chat endpoint (`POST /api/v1/workspaces/:id/chat`, which the web UI uses) is not AG-UI: it returns the AI SDK UI-message stream.
 
 ### Q: How do I integrate with external systems?
 
@@ -525,17 +460,15 @@ Three integration paths:
 
 2. **AG-UI streaming** (`POST .../runs/:runId/stream`): Raw SSE event stream. Best for third-party agent clients or custom streaming consumers.
 
-3. **REST API**: Use workspace, thread, and run endpoints to programmatically manage conversations. Create a workspace, start a thread, post runs, and poll for results.
+3. **REST API**: Use workspace, thread, and run endpoints to programmatically manage conversations. Start a thread in a workspace, post runs, and poll for results.
 
 ### Q: Can I use RedpointAI without the web UI (API-only)?
 
 Yes. The server (`apps/server`) runs independently. You can interact entirely via the REST and chat APIs:
 
 ```bash
-# Create a workspace
-curl -X POST http://localhost:3000/api/v1/workspaces \
-  -H "Content-Type: application/json" \
-  -d '{"name":"API Bot","provider":{"type":"anthropic","model":"claude-sonnet-4-6"}}'
+# Find a workspace id
+curl http://localhost:3000/api/v1/workspaces
 
 # Chat with it
 curl -X POST http://localhost:3000/api/v1/workspaces/<id>/chat \
@@ -545,27 +478,6 @@ curl -X POST http://localhost:3000/api/v1/workspaces/<id>/chat \
 
 The web UI (`apps/web`) is optional and can be deployed separately or not at all.
 
-### Q: What is the SSE event flow for chat?
-
-When you POST to the chat endpoint, the response is an SSE stream. Each event is a JSON object prefixed with `data: `. The full sequence:
-
-```
-data: {"type":"RUN_STARTED","runId":"..."}
-data: {"type":"TEXT_MESSAGE_START","messageId":"..."}
-data: {"type":"TEXT_MESSAGE_CONTENT","content":"Hello"}
-data: {"type":"TEXT_MESSAGE_CONTENT","content":" there!"}
-data: {"type":"TEXT_MESSAGE_END"}
-data: {"type":"RUN_FINISHED","usage":{"inputTokens":150,"outputTokens":25}}
-```
-
-If the agent calls a tool:
-
-```
-data: {"type":"TOOL_CALL_START","toolCallId":"...","toolName":"rpi__list_audiences"}
-data: {"type":"TOOL_CALL_ARGS","args":"{\"limit\":10}"}
-data: {"type":"TOOL_CALL_END","result":"..."}
-```
-
 ---
 
 ## 8. Authentication & Security
@@ -574,14 +486,14 @@ data: {"type":"TOOL_CALL_END","result":"..."}
 
 RedpointAI supports two authentication modes controlled by the `AUTH_REQUIRED` environment variable:
 
-- **`AUTH_REQUIRED=false`** (default): No authentication required. Suitable for local development and testing.
-- **`AUTH_REQUIRED=true`**: All API requests must include a valid `Authorization` header with either an OIDC JWT token or a platform API key.
+- **`AUTH_REQUIRED=true`** (default — anything but `"false"`): All API requests must carry an RPI user token in `X-RPI-Token`, or a valid `Authorization` header with an OIDC JWT token or a platform API key, and the server refuses to start without `AUTH_SECRET`.
+- **`AUTH_REQUIRED=false`**: No authentication required. For local development and testing only.
 
-The web UI uses NextAuth with a credentials provider -- users sign in with an API key, which is stored in a JWT session and sent with every chat request.
+The web UI uses NextAuth: users sign in to RPI with their native RPI credentials, or with SSO when RPI offers it; a platform API key also signs in to the app. The session is a JWT sent with every chat request.
 
 ### Q: What is `AUTH_REQUIRED` and when should I enable it?
 
-Set `AUTH_REQUIRED=true` in any environment where the platform is accessible to multiple users or exposed to a network. This enables the auth middleware on all API endpoints. In local development with a single user, you can leave it as `false` for convenience.
+Set `AUTH_REQUIRED=true` in any environment where the platform is accessible to multiple users or exposed to a network. This enables the auth middleware on all API endpoints. It is the default. In local development with a single user, you can set it to `false` for convenience.
 
 ### Q: How are API keys managed?
 
@@ -591,7 +503,7 @@ API keys are managed via the `/api/v1/auth/api-keys` endpoints:
 # Create a key
 curl -X POST http://localhost:3000/api/v1/auth/api-keys \
   -H "Content-Type: application/json" \
-  -d '{"name":"My Key","workspaceId":"...","permissions":["read","write"],"expiresInDays":90}'
+  -d '{"name":"My Key","workspaceId":"...","expiresInDays":90}'
 # Returns the raw key (shown only once)
 
 # List keys (without raw values)
@@ -601,7 +513,7 @@ curl http://localhost:3000/api/v1/auth/api-keys
 curl -X DELETE http://localhost:3000/api/v1/auth/api-keys/<keyId>
 ```
 
-Keys can be scoped to specific workspaces and given read/write permissions with optional expiration.
+A key can be scoped to one workspace; every key expires (`expiresInDays`: default 90, at most 365).
 
 ### Q: How does the JWT session flow work?
 
@@ -647,7 +559,6 @@ This usually means the MCP protocol handshake isn't completing properly. Check:
 2. **URL is correct**: The workspace config `url` must match the MCP server's address including the `/mcp` path
 3. **Accept header**: The MCP HTTP transport requires `Accept: application/json, text/event-stream`
 4. **RPI connectivity**: If the MCP server can't reach your RPI instance, tools may fail to register. Check `RPI_INTEGRATION_API_URL` and network access.
-5. **Logs**: Run with `LOG_LEVEL=debug` for detailed MCP handshake output
 
 ### Q: Provider shows "Not Configured" -- what do I check?
 
@@ -656,13 +567,13 @@ The `/api/v1/providers` endpoint checks for specific environment variables:
 - Anthropic: `ANTHROPIC_API_KEY`
 - OpenAI: `OPENAI_API_KEY`
 - Google: `GOOGLE_GENERATIVE_AI_API_KEY` or `GOOGLE_API_KEY`
-- Azure: `AZURE_OPENAI_API_KEY`
+- Azure: `AZURE_OPENAI_API_KEY` and `AZURE_OPENAI_RESOURCE_NAME`
 
 Ensure the variable is set correctly (no trailing whitespace, no quotes around the value in `.env`). Restart the server after changing `.env` values.
 
 ### Q: Token usage seems high -- how do I optimize?
 
-- **Enable the skill router**: This is the biggest win. Skill-based routing uses ~500 tokens for the catalog vs ~15k for all raw tools.
+- **Enable the skill router**: This is the biggest win. Skill-based routing sends a ~500-token catalog instead of every raw tool schema.
 - **Filter MCP tools per skill**: Use `mcpToolFilter` in SKILL.md to limit each skill to only the tools it needs.
 - **Lower `maxSteps`**: Reduce `agent.maxSteps` to limit tool-calling loops (default: 20, try 10-15).
 - **Use smaller models for simple tasks**: GPT-4o-mini or Gemini Flash for straightforward queries.
@@ -674,11 +585,11 @@ Ensure the variable is set correctly (no trailing whitespace, no quotes around t
 Audit events are logged via the `logAudit` function in `apps/server/src/lib/audit.ts`. Events include:
 
 - `run_start` -- when a chat run begins (includes workspaceId, runId)
-- `run_finish` -- when a run completes (includes duration, token usage)
+- `run_end` -- when a run completes (includes duration, token usage)
 - `error` -- when a run fails (includes error message)
 - MCP tool calls are tracked via the `redpoint_ai_mcp_calls_total` metric
 
-Logs go to stdout by default. In production, pipe to your log aggregation service (CloudWatch, Datadog, ELK, etc.) and filter by `action` field.
+Each event is a row in the database's `audit_logs` table; filter by its `action` column.
 
 ---
 

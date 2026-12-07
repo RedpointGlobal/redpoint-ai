@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 
-// Load the repo's .env — Bun only auto-loads .env from the cwd, which may differ.
+// Load root .env for monorepo — Bun only auto-loads .env from cwd.
 const __mcpDir = dirname(fileURLToPath(import.meta.url));
 const rootEnv = join(__mcpDir, "../../../.env");
 if (existsSync(rootEnv)) {

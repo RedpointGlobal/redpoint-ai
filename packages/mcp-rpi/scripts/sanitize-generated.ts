@@ -15,6 +15,11 @@
  * secret-shaped value ships and every regen is byte-identical, so
  * `generate:types:check` is a reliable drift canary.
  *
+ * It also drops the upstream spec's own work-item references from description text —
+ * `(#NNNNN)`, `(ADO #NNNNN)` — which are RPI's internal tickets, not ours, and have no
+ * place in a public file (the tree's no-work-item-numbers rule holds for vendored
+ * text too). Only the parenthesised reference goes; the sentence stays.
+ *
  * Pure + deterministic. GUID example values are left as-is: spec-authored,
  * indistinguishable from synthetic, and the value-leak gate proves none match our
  * live identifiers.
@@ -23,5 +28,6 @@ export function sanitizeGeneratedTypes(source: string): string {
   return source
     .replaceAll("@redpointglobal.com", "@example.com")
     .replaceAll("@redpoint.net", "@example.com")
-    .replace(/#Aa\$[0-9a-f]+/g, "#Aa$EXAMPLE");
+    .replace(/#Aa\$[0-9a-f]+/g, "#Aa$EXAMPLE")
+    .replace(/ ?\((?:ADO )?#\d{4,6}\)/g, "");
 }

@@ -1,5 +1,5 @@
 import { createMiddleware } from "hono/factory";
-import type { Context } from "hono";
+import type { Context, HonoRequest } from "hono";
 import { decodeJwt } from "jose";
 import type { RPIAuthService } from "../client/rpi-auth.js";
 import type { OidcVerifier } from "../client/oidc-discovery.js";
@@ -8,6 +8,19 @@ import { isAllowedRpiUrl } from "../url-allowlist.js";
 import { tooManyRequests } from "../rate-limit.js";
 import type { ValidationAdmission } from "../validation-guard.js";
 import { ownerOf } from "../session-store.js";
+import { MCP_ACCESS_SCOPE, type EntraValidation, type OboExchanger } from "../entra-obo.js";
+
+/**
+ * The server's own Entra app (../entra-obo.ts): when set, a token is accepted ONLY if
+ * it validates locally for this app, and RPI is called with its On-Behalf-Of token —
+ * the inbound token is never forwarded.
+ */
+export interface EntraAuth {
+  validate(token: string): Promise<EntraValidation>;
+  obo: OboExchanger;
+  /** The 403 answer when admin consent is missing: names the app and the exact delegated permission. */
+  consentMissing: string;
+}
 
 /**
  * Does this JWT's UNVERIFIED `iss` match the configured Keycloak issuer? Used ONLY to
@@ -53,6 +66,12 @@ export interface AuthInfo {
    * request targets the rep's instance, not the boot default.
    */
   targetUrl?: string;
+  /**
+   * Who owns the MCP sessions this request opens (../session-store.ts ownerOf): set when
+   * `token` is not the caller's own (an On-Behalf-Of token, renewed on its own clock) so
+   * a session stays the caller's for the life of the caller's token.
+   */
+  owner?: string;
 }
 
 declare module "hono" {
@@ -103,7 +122,16 @@ export function createRpiAuthMiddleware(
   // Token mode: the budgets a new remote validation must pass, and where failures
   // are counted. Absent → validation is unbudgeted (the in-process tests).
   budgets?: ValidationBudgets | null,
+  // The scopes the 401 challenge names: the advertised authorization server's
+  // (../client/auth-server.ts — Entra's Interaction API scope, else the defaults).
+  // A function when the scopes depend on the request (the server's own Entra app: the
+  // resource is this server's /mcp URL, derived like the PRM's).
+  challengeScopes?: readonly string[] | ((req: HonoRequest) => readonly string[]),
+  // The server's own Entra app (Option E): local validation + On-Behalf-Of. Absent →
+  // the paths below, unchanged.
+  entra?: EntraAuth | null,
 ) {
+  const scopesFor = (req: HonoRequest) => (typeof challengeScopes === "function" ? challengeScopes(req) : challengeScopes);
   return createMiddleware(async (c, next) => {
     if (!authRequired) {
       c.set("authInfo", undefined);
@@ -114,7 +142,7 @@ export function createRpiAuthMiddleware(
     // mid-session client whose token expired can re-bootstrap via the PRM.
     const unauthorized = (message: string) => {
       if (oauthDiscoveryEnabled) {
-        c.header("WWW-Authenticate", wwwAuthenticateChallenge(c.req));
+        c.header("WWW-Authenticate", wwwAuthenticateChallenge(c.req, scopesFor(c.req)));
       }
       return c.json({ error: message }, 401);
     };
@@ -138,6 +166,49 @@ export function createRpiAuthMiddleware(
         return c.json({ error: "X-RPI-URL host is not allowlisted" }, 400);
       }
       targetUrl = rawTargetUrl;
+    }
+
+    // The server's own Entra app: ONLY a token issued for this app is accepted (RPI-audience
+    // tokens included in "everything else"), then exchanged On-Behalf-Of; RPI is called with
+    // the exchanged token. One exchange per cache miss, budgeted like a remote validation;
+    // each failure is ONE honest answer, never retried.
+    if (entra) {
+      const v = await entra.validate(token);
+      if (!v.ok) {
+        budgets?.failed(c);
+        return unauthorized("Invalid or expired token");
+      }
+      let admission: ValidationAdmission | undefined;
+      if (budgets && !entra.obo.cached(token)) {
+        admission = budgets.admit(c);
+        if (!admission.ok) return tooManyRequests(c, admission.retryAfterSec);
+      }
+      const r = await entra.obo.exchange(token);
+      if (admission?.ok) admission.settle(r.kind === "ok" ? "valid" : r.kind === "reauth" ? "invalid" : "unavailable");
+      switch (r.kind) {
+        case "ok": {
+          const sub = typeof v.claims.oid === "string" ? v.claims.oid : typeof v.claims.sub === "string" ? v.claims.sub : "entra-user";
+          c.set("authInfo", { token: r.token, clientId: sub, scopes: [MCP_ACCESS_SCOPE], targetUrl, owner: ownerOf(token) });
+          c.set("callerKey", callerKeyOf(token));
+          return next();
+        }
+        case "reauth":
+          console.warn(`[mcp-rpi] 401 — On-Behalf-Of refused the caller's token: ${r.detail}`);
+          return unauthorized("Invalid or expired token");
+        case "claims":
+          console.warn(`[mcp-rpi] 401 — On-Behalf-Of needs a step-up sign-in (Conditional Access / MFA): ${r.detail}`);
+          if (oauthDiscoveryEnabled) c.header("WWW-Authenticate", wwwAuthenticateChallenge(c.req, scopesFor(c.req), "insufficient_claims"));
+          return c.json({ error: "Your organization requires you to sign in again (Conditional Access / MFA)." }, 401);
+        case "consent":
+          console.warn(`[mcp-rpi] 403 — On-Behalf-Of: consent missing: ${r.detail}`);
+          return c.json({ error: entra.consentMissing }, 403);
+        case "unavailable":
+          console.warn(`[mcp-rpi] 503 — On-Behalf-Of: ${r.detail}`);
+          return c.json({ error: "entra-unavailable" }, 503);
+        case "misconfigured":
+          console.error(`[mcp-rpi] 500 — the MCP server's Entra credential or registration is wrong: ${r.detail}`);
+          return c.json({ error: "server-misconfigured" }, 500);
+      }
     }
 
     // Try JWKS verification first (fast, local crypto) for JWT-shaped tokens ISSUED BY

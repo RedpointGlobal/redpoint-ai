@@ -1,6 +1,6 @@
 /**
  * Local-only access, for a server that runs every call as ONE account with no
- * sign-in (the env-credential mode: AUTH_REQUIRED=false with the proxy user
+ * sign-in (mcp-rpi's env-credential mode: AUTH_REQUIRED=false with the proxy user
  * on). Whoever reaches such a server acts as that account, so it answers only
  * clients on this machine:
  *
@@ -15,6 +15,8 @@
  *
  * Refusals are 403 with a JSON reason. With a token (AUTH_REQUIRED on) the token is
  * the gate and none of this applies.
+ *
+ * Intentional copy of mcp-rpi's local-only.ts (the two binaries share no code).
  */
 import { createMiddleware } from "hono/factory";
 

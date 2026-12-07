@@ -13,6 +13,7 @@
 import { wrapLanguageModel } from "ai";
 import type { LanguageModelMiddleware } from "ai";
 import type { JSONSchema7 } from "json-schema";
+import { tuningMiddleware, type ModelTuning } from "./model-tuning.js";
 
 const PROVIDER_STRIP_FIELDS: Record<string, Set<string>> = {
   "azure-openai": new Set([
@@ -131,14 +132,17 @@ export function createSchemaMiddleware(
 }
 
 /**
- * Wraps a model with provider-aware schema cleaning middleware.
+ * Wraps a model with provider-aware schema cleaning middleware — and, only for a model
+ * with an entry in MODEL_TUNING (./model-tuning.ts), that model's request tuning after it.
+ * Without tuning the wrap is exactly the schema middleware alone.
  */
 export function withSchemaMiddleware(
   model: Parameters<typeof wrapLanguageModel>[0]["model"],
   provider: string,
+  tuning?: ModelTuning,
 ) {
   return wrapLanguageModel({
     model,
-    middleware: createSchemaMiddleware(provider),
+    middleware: tuning ? [createSchemaMiddleware(provider), tuningMiddleware(tuning)] : createSchemaMiddleware(provider),
   });
 }

@@ -2,7 +2,7 @@
 
 Base URL: `http://localhost:3000/api/v1`
 
-All endpoints return JSON unless otherwise noted. When `AUTH_REQUIRED=true`, requests must include either a Bearer token (OIDC JWT) or an API key in the `Authorization` header.
+All endpoints return JSON unless otherwise noted. When `AUTH_REQUIRED=true`, requests must include an RPI user token in the `X-RPI-Token` header, or a Bearer token (OIDC JWT) or an API key in the `Authorization` header.
 
 ## Limits
 
@@ -28,7 +28,7 @@ With `AUTH_REQUIRED=false` (the local dev run, one operator) the per-user limits
 ```json
 {
   "status": "ok",
-  "version": "0.1.0",
+  "version": "7.200",
   "runtime": "bun",
   "timestamp": "2025-01-15T10:30:00.000Z"
 }
@@ -74,7 +74,7 @@ Delete a workspace. Returns `{ "deleted": true }`.
 
 ## Threads
 
-Threads are scoped to a workspace: `/api/v1/workspaces/:workspaceId/threads`, and each belongs to the identity that created it (an API key acts as its owner). Every thread route — and the runs and the AG-UI stream on it — answers `404` for a thread the caller doesn't own, one under another workspace's id, or one created before 7.179 (no owner; dev mode sees all).
+Threads are scoped to a workspace: `/api/v1/workspaces/:workspaceId/threads`, and each belongs to the identity that created it (an API key acts as its owner). Every thread route — and the runs and the AG-UI stream on it — answers `404` for a thread the caller doesn't own or one under another workspace's id (dev mode sees all).
 
 ### `GET .../threads`
 
@@ -126,7 +126,7 @@ Request body:
 }
 ```
 
-Response: SSE stream of UI message events (AG-UI protocol).
+Response: the AI SDK UI-message stream (SSE). It is not AG-UI; the AG-UI events below come only from the run stream.
 
 ## AG-UI Streaming
 
@@ -150,12 +150,14 @@ The caller's own telemetry events in the workspace (each tool call's arguments a
 
 ### `GET /api/v1/providers`
 
-Returns available providers (those with API keys configured):
+Returns the four providers and whether each is configured; `missingEnvVar` names the first missing variable:
 
 ```json
 [
-  { "id": "anthropic", "name": "Anthropic", "models": ["claude-sonnet-4-6"] },
-  { "id": "openai", "name": "OpenAI", "models": ["gpt-4o"] }
+  { "type": "openai", "name": "OpenAI", "configured": false, "missingEnvVar": "OPENAI_API_KEY" },
+  { "type": "anthropic", "name": "Anthropic", "configured": true },
+  { "type": "google", "name": "Google AI", "configured": false, "missingEnvVar": "GOOGLE_GENERATIVE_AI_API_KEY" },
+  { "type": "azure-openai", "name": "Azure OpenAI", "configured": false, "missingEnvVar": "AZURE_OPENAI_API_KEY" }
 ]
 ```
 
@@ -173,7 +175,7 @@ Create an API key:
 }
 ```
 
-Returns 201 with the raw key (shown only once). The key belongs to the caller and acts **as** them: it reaches their own threads and trace, and, when `workspaceId` is set, only that workspace (any other answers `404`). Only a non-key caller may create one (`403` for an API key). Every key expires: `expiresInDays` defaults to 90, 365 at most. (The former `permissions` field was never enforced and is now refused.)
+Returns 201 with the raw key (shown only once). The key belongs to the caller and acts **as** them: it reaches their own threads and trace, and, when `workspaceId` is set, only that workspace (any other answers `404`). Only a non-key caller may create one (`403` for an API key). Every key expires: `expiresInDays` defaults to 90, 365 at most. A `permissions` field is refused (`400`).
 
 ### `GET /api/v1/auth/api-keys`
 

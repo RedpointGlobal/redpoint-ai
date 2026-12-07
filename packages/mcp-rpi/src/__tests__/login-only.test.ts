@@ -34,7 +34,7 @@ describe("missingRpiVarsIn — what the HTTP server needs", () => {
     expect(missingRpiVarsIn({ AUTH_REQUIRED: "true", ...PROXY })).toEqual(all);
     expect(missingRpiVarsIn({ AUTH_REQUIRED: "true", RPI_PROXY_ENABLED: "true" })).toEqual(all);
     expect(missingRpiVarsIn({ AUTH_REQUIRED: "false", ...BASE })).toEqual(["RPI_OAUTH_CLIENT_ID", "RPI_OAUTH_CLIENT_SECRET"]);
-    // The native-login path with no default tenant (a native-login test setup): nothing missing.
+    // The native-login path with no default tenant (the headless test mode): nothing missing.
     expect(missingRpiVarsIn({ AUTH_REQUIRED: "false", RPI_PROXY_ENABLED: "true", RPI_INTEGRATION_API_URL: "https://rpi.example.test", RPI_DEFAULT_CLIENT_ID: "", ...OAUTH, ...PROXY })).toEqual([]);
   });
   it("login-only: neither the OAuth client nor a default tenant is required; the URL still is", () => {

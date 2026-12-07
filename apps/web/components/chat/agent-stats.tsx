@@ -10,6 +10,7 @@
 import { makeAssistantToolUI } from "@assistant-ui/react";
 import { isStatsSpec, type StatsSpec } from "@/lib/stats-spec";
 import { AgentToolSkeleton } from "@/components/chat/agent-tool-skeleton";
+import { isRejectedRender } from "@/lib/render-result";
 
 export function StatTiles({ spec }: { spec: StatsSpec }) {
   if (!isStatsSpec(spec)) {
@@ -90,6 +91,8 @@ function SubChips({ sub }: { sub: string }) {
 export const RenderStatsToolUI = makeAssistantToolUI<StatsSpec, unknown>({
   toolName: "render_stats",
   // Skeleton while args stream; malformed fallback only once complete (see guard).
-  render: ({ args, status }) =>
-    status?.type === "complete" ? <StatTiles spec={args} /> : <AgentToolSkeleton label="Building stats…" />,
+  // A call the server REJECTED (its result: "Stat-tiles rejected — …") renders nothing:
+  // the model fixes the spec and calls again.
+  render: ({ args, status, result }) =>
+    status?.type !== "complete" ? <AgentToolSkeleton label="Building stats…" /> : isRejectedRender(result) ? null : <StatTiles spec={args} />,
 });

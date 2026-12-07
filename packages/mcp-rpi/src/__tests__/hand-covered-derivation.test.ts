@@ -34,7 +34,8 @@ describe("hand-tool endpoint stamps (generator skip-set derivation)", () => {
       }
     )._registeredTools;
     const names = Object.keys(reg);
-    expect(names.length).toBe(49);
+    // 49 read/job tools + resolve_count_target + the 19 authoring write tools (RPI 7.9, gated by disableWriteTools).
+    expect(names.length).toBe(69);
     const missing = names.filter((n) => !(reg[n]._meta?.endpoints?.length));
     expect(missing).toEqual([]);
   });

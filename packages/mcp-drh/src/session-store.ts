@@ -1,5 +1,6 @@
 /**
  * An MCP server's session registry — ownership, idle expiry, caps.
+ * Intentional copy of mcp-rpi's session-store.ts (the two binaries share no code).
  *
  * A session belongs to the caller that created it: its owner key is a SHA-256 of
  * the caller's token. Any other caller, an unknown id, or a session idle past the

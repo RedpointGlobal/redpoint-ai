@@ -58,15 +58,17 @@ export function protectedResourceMetadataUrl(req: HonoRequest): string {
 }
 
 /** RFC 9728 Protected Resource Metadata document. `issuer` is the discovered
- *  RPI OIDC provider (the authorization server clients bootstrap against). */
+ *  authorization server clients bootstrap against; `scopes` what they request there
+ *  (the default OIDC scopes, or Entra's Interaction API scope — ./client/auth-server.ts). */
 export function buildProtectedResourceMetadata(
   req: HonoRequest,
   issuer: string,
+  scopes: readonly string[] = DEFAULT_MCP_SCOPES,
 ): Record<string, unknown> {
   return {
     resource: mcpResourceUrl(req),
     authorization_servers: [issuer],
-    scopes_supported: DEFAULT_MCP_SCOPES,
+    scopes_supported: [...scopes],
     bearer_methods_supported: ["header"],
   };
 }
@@ -76,6 +78,6 @@ export function buildProtectedResourceMetadata(
  * it can (re)discover the authorization server. MUST be sent on every 401 so a
  * mid-session client whose token expired can re-bootstrap.
  */
-export function wwwAuthenticateChallenge(req: HonoRequest): string {
-  return `Bearer resource_metadata="${protectedResourceMetadataUrl(req)}", scope="${DEFAULT_MCP_SCOPES.join(" ")}"`;
+export function wwwAuthenticateChallenge(req: HonoRequest, scopes: readonly string[] = DEFAULT_MCP_SCOPES, error?: string): string {
+  return `Bearer ${error ? `error="${error}", ` : ""}resource_metadata="${protectedResourceMetadataUrl(req)}", scope="${scopes.join(" ")}"`;
 }

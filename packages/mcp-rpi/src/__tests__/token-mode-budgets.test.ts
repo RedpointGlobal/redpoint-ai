@@ -80,6 +80,7 @@ async function boot(env: Record<string, string> = {}): Promise<void> {
         RPI_MCP_HTTP_PORT: String(port),
         RPI_INTEGRATION_API_URL: `http://127.0.0.1:${rpi.port}`,
         AUTH_REQUIRED: "true",
+        RPI_PIN_CLIENT_ID: "false",
         RPI_PROXY_ENABLED: "false",
         ...env,
       },

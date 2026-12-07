@@ -58,7 +58,7 @@ describe("RPIApiClient through the bounds", () => {
   });
   it("DELETE: no body read; a non-2xx still throws", async () => {
     globalThis.fetch = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
-    expect(await client.delete("tok", "/x", { baseUrl: undefined })).toBeUndefined();
+    expect(await client.delete("tok", "/x", undefined, { baseUrl: undefined })).toBeUndefined();
   });
 });
 

@@ -5,6 +5,7 @@ import { createAzure } from "@ai-sdk/azure";
 import { ollama } from "ollama-ai-provider-v2";
 import type { LanguageModel } from "ai";
 import { withSchemaMiddleware } from "./schema-middleware.js";
+import { tuningFor } from "./model-tuning.js";
 import { createRetryAfterFetch } from "./retry-fetch.js";
 
 interface ProviderConfig {
@@ -78,7 +79,7 @@ export function createModelFromConfig(config: ProviderConfig): LanguageModel {
       );
   }
 
-  return withSchemaMiddleware(model, config.type) as LanguageModel;
+  return withSchemaMiddleware(model, config.type, tuningFor(config.model)) as LanguageModel;
 }
 
 export interface ProviderStatus {

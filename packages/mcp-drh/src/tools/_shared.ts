@@ -11,7 +11,8 @@ import { z } from "zod";
 
 /** Per-tool tenant arg (`clientId`). The DRHApiClient forwards it as the X-ClientId
  *  header; omit it to use the server default (DRH_DEFAULT_CLIENT_ID). When the
- *  server is pinned to one tenant (DRH_PIN_CLIENT_ID), a different value is refused. */
+ *  server is pinned to one tenant (DRH_PIN_CLIENT_ID), a different value is refused —
+ *  unless the per-call tenant scope is on and the call carries the caller's token. */
 export const drhClientIdSchema = z
   .string()
   .optional()
@@ -37,15 +38,18 @@ export const databaseIdArg = z
     "Database id (numeric). Omit to use the tenant's default database (resolved automatically; a Data Readiness Hub tenant has a single database).",
   );
 
-/** Resolve the effective databaseId: the explicit arg if given, else the
- *  server-resolved default (override env or the tenant's single database).
- *  Throws (→ errorContent) if none can be determined. Structurally typed to
- *  avoid importing DRHApiClient here. */
+/** Resolve the effective databaseId: the explicit arg if given, else the call's
+ *  tenant's default — the configured DRH_DEFAULT_DATABASE_ID in the default tenant,
+ *  that tenant's own default database in another one (per-call scope). Throws
+ *  (→ errorContent) if none can be determined. Structurally typed to avoid
+ *  importing DRHApiClient here. */
 export async function resolveDatabaseId(
   databaseId: number | undefined,
-  client: { getDefaultDatabaseId(): Promise<number> },
+  client: { getDefaultDatabaseId(clientId?: string, userToken?: string): Promise<number> },
+  clientId?: string,
+  userToken?: string,
 ): Promise<number> {
-  return databaseId ?? (await client.getDefaultDatabaseId());
+  return databaseId ?? (await client.getDefaultDatabaseId(clientId, userToken));
 }
 
 export function jsonContent(body: unknown) {

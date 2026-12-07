@@ -26,16 +26,16 @@ describe("parseMajorMinor", () => {
 });
 
 describe("compareVersion (coarse MAJOR.MINOR gate)", () => {
-  it("built-against is 7.8", () => {
-    expect(BUILT_AGAINST_API_VERSION).toBe("7.8");
+  it("built-against is 7.9", () => {
+    expect(BUILT_AGAINST_API_VERSION).toBe("7.9");
   });
   it("match on same MAJOR.MINOR regardless of patch", () => {
-    expect(compareVersion("7.8.0.0")).toBe("match");
-    expect(compareVersion("7.8.9.5")).toBe("match");
-    expect(compareVersion("7.8")).toBe("match");
+    expect(compareVersion("7.9.0.0")).toBe("match");
+    expect(compareVersion("7.9.9.5")).toBe("match");
+    expect(compareVersion("7.9")).toBe("match");
   });
   it("mismatch on a different MAJOR or MINOR", () => {
-    expect(compareVersion("7.7.0.0")).toBe("mismatch"); // the prior built-against
+    expect(compareVersion("7.8.0.0")).toBe("mismatch"); // the prior built-against
     expect(compareVersion("8.8.0.0")).toBe("mismatch");
     expect(compareVersion("6.8.0.0")).toBe("mismatch");
   });

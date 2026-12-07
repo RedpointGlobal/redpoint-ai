@@ -22,7 +22,7 @@ An MCP server for the Data Readiness Hub (DRH) OP-ServicesAPI. It runs over Stre
 
 ## Configuration
 
-The env contract is `packages/mcp-drh/scripts/binary-env.ts`; the binary zip's `.env.example` is rendered from it.
+The env contract is `scripts/env-scopes.ts` (the `mcp-drh` scope); the binary zip's `.env.example` is rendered from it.
 
 | Variable | Required | Meaning |
 |---|---|---|
@@ -31,7 +31,7 @@ The env contract is `packages/mcp-drh/scripts/binary-env.ts`; the binary zip's `
 | `DRH_PROXY_USER` / `DRH_PROXY_PASS` | in env-credential mode | The DRH account calls run as (Keycloak sign-on) |
 | `AUTH_REQUIRED` | | `false` = env-credential mode; anything else = token mode (the default), which requires `DRH_PIN_CLIENT_ID=true` |
 | `DRH_PIN_CLIENT_ID` | in token mode | `true` = one tenant: a per-call `clientId` that differs from `DRH_DEFAULT_CLIENT_ID` is refused, and callers' tokens are checked for that tenant |
-| `DRH_DEFAULT_DATABASE_ID` | | The database used when a database tool names none (else the tenant's default database) |
+| `DRH_DEFAULT_DATABASE_ID` | for database tools | The database used when a database tool names none; unset, such a call fails |
 | `DRH_PROXY_ENABLED` | | `false` switches the account off; unset = on when user + password are set |
 | `DRH_TOKEN_TTL_SECONDS` | | How long the account's sign-on token is reused when the sign-on reply has no `expiresAfter` (default 300) |
 | `DRH_MCP_HTTP_PORT` | | The HTTP port (default 3003) |

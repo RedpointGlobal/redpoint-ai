@@ -11,7 +11,7 @@
  * sets that scenario's threshold to >1, guaranteeing a clean fail without
  * touching `scenarios.ts`. Lets us exercise the failure-log path on demand.
  */
-import { beforeAll, describe, it, expect } from "bun:test";
+import { beforeAll, afterAll, describe, it, expect } from "bun:test";
 import {
   accuracyEvaluationEnvOk,
   getAllDispatches,
@@ -21,19 +21,28 @@ import {
   getOrchestratorToolCalls,
   looksClarifying,
   percentiles,
-  resolveWorkspaceId,
+  resolveCountFixture,
   resolveWorkspaceIdByName,
   isWorkspaceUsable,
   runN,
   runPrompt,
   getDispatchArgs,
 } from "./helpers.js";
-import { selectScenarios, selectDrhScenarios, DRH_SCENARIOS, menuGapTrips } from "./scenarios.js";
+import { selectScenarios, selectDrhScenarios, DRH_SCENARIOS } from "./scenarios.js";
+import { judgeDrhScenario, judgeScenario } from "./judge.js";
 // Relative, not the workspace alias — tests/ is not a workspace package.
 import { loadSkillsFromDirectory } from "../../packages/skills/src/loader.js";
 import { fileURLToPath } from "url";
 // Relative, not the workspace alias — tests/ is not a workspace package.
 import { WORKSPACE_NAMES } from "../../packages/shared/src/index.js";
+import {
+  recordScenario,
+  recordSkipped,
+  registerRetry,
+  retryFailedScenarios,
+  resolveEvalWorkspace,
+  printRunSummary,
+} from "./eval-run.js";
 
 // Each skill's Pattern A operations, from the same skills/ the server loads: the
 // menu-gap tripwire checks the op the router passed against these menus.
@@ -63,6 +72,7 @@ if (!shouldSkip) {
     drhUsable = false;
   }
   if (!drhUsable) {
+    for (const s of DRH_SCENARIOS) recordSkipped(`drh:${s.id}`, "mcp-drh not reachable");
     console.log(
       `[accuracy-evaluation] ${DRH_SCENARIOS.length} Data Readiness Hub scenarios SKIPPED (native): ` +
         `mcp-drh not reachable (server on :3003 down or workspace MCP not connected). ` +
@@ -94,7 +104,15 @@ describe.skipIf(shouldSkip)(`LLM accuracy — routing`, () => {
   // Resolve the benchmark workspace by name. Fail-loud: a missing target throws
   // here (RED) rather than letting the suite skip-to-green.
   beforeAll(async () => {
-    await resolveWorkspaceId();
+    await resolveEvalWorkspace();
+    if (scenarios.some((s) => s.precondition)) await resolveCountFixture();
+  }, TEST_TIMEOUT_MS);
+
+  // End of the suite: retry first-attempt failures, then print the run summary
+  // (./eval-run.ts).
+  afterAll(async () => {
+    await retryFailedScenarios();
+    printRunSummary();
   }, TEST_TIMEOUT_MS);
 
   for (const sc of scenarios) {
@@ -122,86 +140,16 @@ describe.skipIf(shouldSkip)(`LLM accuracy — routing`, () => {
           error: err instanceof Error ? err.message : String(err),
         });
 
-        const { results, passRate, latencies, errors } = await runN(
-          n,
+        const attempt = (runs: number, label: string) => runN(
+          runs,
           async () => {
+          const unmet = sc.precondition?.();
+          if (unmet) throw new Error(unmet);
           const { traceEvents, durationMs, parentText, streamStats } =
             await runPrompt(sc.prompt);
           // Probe-pace gate fires BEFORE this body via runN's wrapper.
-          const routed = getRoutedSkill(traceEvents);
-          const allDispatches = getAllDispatches(traceEvents);
-          const subAgentToolCalls = getSubAgentToolCalls(traceEvents);
-          const finalText = getFinalText(traceEvents);
-
-          let passed: boolean;
-          // firstDispatchDeviation = TRUE iff the agent dispatched the
-          // wrong skill first AND self-corrected to the right one later
-          // in the chain. Tracked as a side metric (not gating) so we
-          // see LLM-typo-class flakes without false-positive routing
-          // failures. See the assertion-shape comment block below.
-          let firstDispatchDeviation = false;
-          let menuGaps: string[] = [];
-          if (sc.expectedOrchestratorToolPattern) {
-            // Phase 2 orchestrator-tool routing: a dashboard prompt routes
-            // to render_view_dashboard DIRECTLY (no execute_skill). Assert the parent
-            // called the expected tool with the expected viewId — the routing DECISION.
-            const orch = getOrchestratorToolCalls(traceEvents);
-            passed = orch.some(
-              (t) =>
-                sc.expectedOrchestratorToolPattern!.test(t.toolName) &&
-                (!sc.expectedViewId ||
-                  (t.args as { viewId?: string } | undefined)?.viewId ===
-                    sc.expectedViewId),
-            );
-          } else if (sc.expectedSkill === null) {
-            // Ambiguous: must NOT dispatch any execute_skill AND parent must
-            // have spoken (a silent crash should not green via "zero dispatch").
-            passed = looksClarifying(traceEvents, parentText);
-          } else {
-            // Routing assertion measures INTENT + DELIVERY, not first-
-            // keystroke purity. `allDispatches.includes(expected)` passes
-            // when the agent eventually landed on the right skill — even
-            // if it typo'd the skill name first and self-corrected (a real
-            // class observed in the full tier 2026-05-26 on `list-selection-rules`).
-            const routingOk = allDispatches.includes(sc.expectedSkill);
-            if (routingOk && routed !== sc.expectedSkill) {
-              firstDispatchDeviation = true;
-            }
-            const textOk =
-              !sc.textNonEmpty || (finalText && finalText.length > 0);
-            const containsOk =
-              !sc.textContains ||
-              finalText.toLowerCase().includes(sc.textContains.toLowerCase());
-            // Tool-hit guard: when a scenario pins expectedToolNamePattern,
-            // the sub-agent must have called that exact (namespaced) MCP tool —
-            // proves the description routed to the right tool, not just the skill.
-            // Backward-compatible: undefined pattern → toolHitOk true (the existing
-            // 14 scenarios are unaffected). Mirrors the DRH block below.
-            const toolHitOk =
-              !sc.expectedToolNamePattern ||
-              subAgentToolCalls.some((t) =>
-                sc.expectedToolNamePattern!.test(t.toolName),
-              );
-            // Negative tool-hit guard: a forbidden tool must NOT have been called
-            // (e.g. a plain connection check must not invoke the cluster-admin
-            // health tool). Undefined pattern → true (unaffected).
-            const forbiddenToolOk =
-              !sc.forbiddenToolNamePattern ||
-              !subAgentToolCalls.some((t) =>
-                sc.forbiddenToolNamePattern!.test(t.toolName),
-              );
-            // Menu-gap tripwire: the router passed an operation whose menu hides the
-            // required tool (scenarios.ts menuGapTrips) — fails the run and names the op.
-            menuGaps = menuGapTrips(sc, getDispatchArgs(traceEvents), SKILL_OPERATIONS);
-            passed = !!(
-              routingOk &&
-              menuGaps.length === 0 &&
-              textOk &&
-              containsOk &&
-              toolHitOk &&
-              forbiddenToolOk
-            );
-          }
+          const { passed, routed, allDispatches, subAgentToolCalls, finalText, firstDispatchDeviation, menuGaps } =
+            judgeScenario(sc, { traceEvents, parentText }, SKILL_OPERATIONS);
           return {
             passed,
             routed,
@@ -217,8 +165,13 @@ describe.skipIf(shouldSkip)(`LLM accuracy — routing`, () => {
           };
         },
           failFactory,
-          `routing:${sc.id}`,
+          label,
         );
+        // End-of-run retry (./eval-run.ts): the same attempt, once, against the same threshold.
+        registerRetry(sc.id, async () =>
+          (await attempt(1, `retry:routing:${sc.id}`)).passRate >= (FORCE_FAIL_ID === sc.id ? 1.01 : THRESHOLD),
+        );
+        const { results, passRate, latencies, errors } = await attempt(n, `routing:${sc.id}`);
 
         const { p50, p95 } = percentiles(latencies);
         const routedSet = new Set(results.map((r) => r.routed ?? "(none)"));
@@ -303,6 +256,15 @@ describe.skipIf(shouldSkip)(`LLM accuracy — routing`, () => {
         // fails. Revert == unset the env var; nothing committed changes.
         const effectiveThreshold =
           FORCE_FAIL_ID === sc.id ? 1.01 : THRESHOLD;
+        const firstFail = failed[0];
+        recordScenario(
+          sc.id,
+          passRate >= effectiveThreshold,
+          firstFail?.error ??
+            `routed=${[...routedSet].join("|")} dispatches=${JSON.stringify(firstFail?.allDispatches ?? [])} expected=${
+              sc.expectedSkill ?? (sc.expectedOrchestratorToolPattern ? "orchestrator-tool" : "clarifying-question")
+            }`,
+        );
 
         expect(
           passRate,
@@ -379,12 +341,17 @@ describe.skipIf(shouldSkip || !drhUsable)(`LLM accuracy — Data Readiness Hub t
       );
     }
   }, TEST_TIMEOUT_MS);
+  afterAll(async () => {
+    await retryFailedScenarios();
+    printRunSummary();
+  }, TEST_TIMEOUT_MS);
 
   for (const sc of scenarios) {
     it(
       `[${sc.id}] "${sc.prompt}" → ${sc.expectedSkill}`,
       async () => {
         if (!drhWorkspaceId) {
+          recordSkipped(`drh:${sc.id}`, "Data Readiness Hub not reachable");
           console.log(`  ${sc.id}: [skip — Data Readiness Hub not reachable]`);
           return;
         }
@@ -399,49 +366,16 @@ describe.skipIf(shouldSkip || !drhUsable)(`LLM accuracy — Data Readiness Hub t
           error: err instanceof Error ? err.message : String(err),
         });
 
-        const { results, passRate } = await runN(
-          n,
+        const attempt = (runs: number, label: string) => runN(
+          runs,
           async () => {
             const { traceEvents, parentText } = await runPrompt(sc.prompt, {
               workspaceId: wsId,
             });
-            const allDispatches = getAllDispatches(traceEvents);
-            const subAgentToolCalls = getSubAgentToolCalls(traceEvents);
-            const finalText = getFinalText(traceEvents);
-            const toolNames = subAgentToolCalls.map((t) => t.toolName);
-
-            const routingOk = allDispatches.includes(sc.expectedSkill!);
-            const textOk = !sc.textNonEmpty || (finalText && finalText.length > 0);
-            const containsOk =
-              !sc.textContains ||
-              finalText.toLowerCase().includes(sc.textContains.toLowerCase());
-            // Tool-hit guard: routing accuracy isn't just which skill — it's
-            // that the sub-agent actually reached the stub tool. Deterministic
-            // proof we hit the mcp-drh server, not merely dispatched the skill.
-            const toolHitOk =
-              !sc.expectedToolNamePattern ||
-              subAgentToolCalls.some(
-                (t) =>
-                  sc.expectedToolNamePattern!.test(t.toolName) &&
-                  (!sc.expectedToolArgs || sc.expectedToolArgs((t.args ?? {}) as Record<string, unknown>)),
-              );
-            const noFalseClaimOk =
-              !sc.textNotMatches || !sc.textNotMatches.some((p) => p.test(`${parentText} ${finalText}`));
-            // Cross-workspace isolation: a Data Readiness Hub turn must call NO rpi__ tool.
-            const leaked = toolNames.filter((nm) => /^rpi__/.test(nm));
-            // Menu-gap tripwire (scenarios.ts menuGapTrips), as in the main block.
-            const menuGaps = menuGapTrips(sc, getDispatchArgs(traceEvents), SKILL_OPERATIONS);
-
+            const { passed, allDispatches, toolNames, leaked, toolHitOk, finalText, menuGaps } =
+              judgeDrhScenario(sc, { traceEvents, parentText }, SKILL_OPERATIONS);
             return {
-              passed: !!(
-                routingOk &&
-                textOk &&
-                containsOk &&
-                toolHitOk &&
-                noFalseClaimOk &&
-                leaked.length === 0 &&
-                menuGaps.length === 0
-              ),
+              passed,
               allDispatches,
               toolNames,
               leaked,
@@ -451,10 +385,19 @@ describe.skipIf(shouldSkip || !drhUsable)(`LLM accuracy — Data Readiness Hub t
             };
           },
           failFactory,
-          `drh:${sc.id}`,
+          label,
         );
+        registerRetry(`drh:${sc.id}`, async () =>
+          (await attempt(1, `retry:drh:${sc.id}`)).passRate >= THRESHOLD,
+        );
+        const { results, passRate } = await attempt(n, `drh:${sc.id}`);
 
         const r0 = results[0];
+        recordScenario(
+          `drh:${sc.id}`,
+          passRate >= THRESHOLD,
+          r0.error ?? `dispatches=${JSON.stringify(r0.allDispatches)} toolHit=${r0.toolHitOk} leaked=${JSON.stringify(r0.leaked)}`,
+        );
         console.log(
           `  ${sc.id}: ${(passRate * 100).toFixed(0)}% pass · dispatches=${JSON.stringify(r0.allDispatches)}` +
             (sc.expectedToolNamePattern

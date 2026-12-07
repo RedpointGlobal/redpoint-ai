@@ -6,8 +6,8 @@
  * Two budgets, applied only before a NEW remote validation (a cached answer and a
  * validation already in flight cost DRH nothing):
  *
- *   - FAILED AUTHENTICATIONS per client address (MAX_AUTH_FAILURES_PER_PEER,
- *     ./rate-limit.ts): every presented token that
+ *   - FAILED AUTHENTICATIONS per client address (the mirrored
+ *     MAX_AUTH_FAILURES_PER_PEER, ./rate-limit.ts): every presented token that
  *     fails counts, and a validation still waiting on DRH counts as one until it
  *     answers — so a concurrent burst can't overshoot the budget. At the budget,
  *     the address's new tokens are refused (429) without calling DRH; its tokens
@@ -15,7 +15,8 @@
  *   - REMOTE VALIDATIONS for the whole server (MAX_REMOTE_VALIDATIONS): the
  *     ceiling on what DRH can be asked, however many addresses ask.
  *
- * The limits are constants of the product, not configuration.
+ * The same guard as the RPI MCP server's (the two binaries share no code). The
+ * limits are constants of the product, not configuration.
  */
 import type { Context } from "hono";
 import {

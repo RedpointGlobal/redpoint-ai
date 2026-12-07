@@ -1,8 +1,13 @@
 /**
- * This server applies only the per-peer flood ceiling, in env-credential mode
- * (http.ts); the user and auth-failure budgets below are general-purpose.
+ * MIRROR of apps/server/src/orchestrator-mcp/rate-limit.ts, the orchestrator's copy on the orchestrator line — keep
+ * in sync (mcp-rpi is a standalone compiled binary with no shared dependency; that
+ * line's sync test reads this file at the pinned commit and holds the two identical
+ * below this header). mcp-rpi applies only the per-peer flood ceiling, in env-credential
+ * mode (http.ts); the rest is kept whole so the two copies stay identical.
  *
- * Rate limiting for an MCP server's public endpoint. Safe behind
+ * The orchestrator's description follows.
+ *
+ * Rate limiting for the orchestrator MCP server — the public endpoint. Safe behind
  * a proxy by construction: a client address may be SHARED (an ingress, docker port
  * publishing, a corporate NAT), so nothing keyed on the address may ever block a
  * caller who presents a valid token. Three fixed-window budgets:
@@ -85,7 +90,7 @@ export class WindowBudget {
   }
 }
 
-/** The three budgets: per-peer requests, per-peer auth failures, per-user requests. */
+/** The orchestrator's three budgets. */
 export class RateLimiter {
   readonly peerRequests: WindowBudget;
   readonly peerAuthFailures: WindowBudget;

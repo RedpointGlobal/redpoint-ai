@@ -63,7 +63,9 @@ export function createDrhMcpServer(client?: DRHApiClient) {
 }
 
 // ---------------------------------------------------------------------------
-// Write-tool enforcement — unconditional, no env toggle by design.
+// Write-tool enforcement — unconditional, no env toggle by design. Mirrors
+// The same unconditional write-tool gate the RPI MCP server uses, by the same
+// rationale (the two binaries share no code).
 //
 // The standalone MCP binaries expose the raw registered surface to any
 // authenticated MCP client — no skills, no mcpToolFilter. This sweep disables
@@ -81,7 +83,8 @@ export function createDrhMcpServer(client?: DRHApiClient) {
 // registered (schema/handler/description intact), so reversal is one array entry
 // + rebuild, doable by us with no DRH-side dependency.
 //
-// The allowlist is intentionally empty: no DRH write is a read-shaped workflow — the job-starting tools here
+// The allowlist is intentionally empty: unlike RPI's count/waterfall, no DRH
+// write is a read-shaped rep workflow — the job-starting tools here
 // (drh_create_match_run, drh_create_feed_run, drh_create_rpi_sync_run) trigger
 // real server-side processing and are correctly gated. If reps need to fire a
 // specific run from the binary, add that one tool name here.

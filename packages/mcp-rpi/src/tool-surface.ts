@@ -9,4 +9,14 @@
  * A running instance may list fewer: the runtime endpoint mask hides the tools
  * its own OpenAPI spec doesn't serve.
  */
-export const EXPOSED_TOOL_COUNT = 197;
+// 7.245: 7.243's 197 + resolve_count_target (a READ tool). The 19 authoring writes are added only
+// with RPI_WRITE_TOOLS_ENABLED=true (src/__tests__/write-flag-surface.test.ts).
+export const EXPOSED_TOOL_COUNT = 198;
+
+/**
+ * The count a server PINNED to one tenant (RPI_PIN_CLIENT_ID — the hardened container
+ * compiles it on) lists: EXPOSED_TOOL_COUNT less the cross-tenant cluster reads it
+ * disables (server.ts disableCrossTenantTools — auth-scope.ts ADMIN_TOOLS). The hardened
+ * container's smoke asserts it; src/__tests__/tool-surface.test.ts holds it to the server.
+ */
+export const EXPOSED_TOOL_COUNT_PINNED = 179;

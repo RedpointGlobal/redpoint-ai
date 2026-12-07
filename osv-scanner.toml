@@ -1,0 +1,41 @@
+# Known vulnerabilities the pre-push gate (scripts/pre-push-osv.ts) accepts, each until
+# ignoreUntil. After that date the finding blocks pushes again, so each one is looked at
+# again by then. The gate reads this file from the PUSHED commit.
+#
+# An entry ignores the advisory id for every installed version of the package. The
+# reason names those versions and why each one is acceptable for now. "dev-only" means
+# that only development, lint, build, code-generation or packaging tools reach it; the
+# app server, the MCP servers and the web app never load it.
+# These packages are installed at several majors at once (one override can't fix all
+# copies), or have no fixed release short of a major upgrade.
+
+# nanoid 5.1.9 runs in the browser, via @assistant-ui/react and assistant-stream, which
+# call it with fixed sizes. Both advisories need a caller-chosen (negative or huge) size.
+[[IgnoredVulns]]
+id = "GHSA-28wg-ghj8-5hjv"
+ignoreUntil = 2027-02-01
+reason = "nanoid 5.1.9 (assistant-ui, browser): called with fixed sizes only; needs a caller-chosen negative size"
+
+[[IgnoredVulns]]
+id = "GHSA-xwg4-73v4-xw9w"
+ignoreUntil = 2027-02-01
+reason = "nanoid 5.1.9 (assistant-ui, browser): called with fixed sizes only; needs a caller-chosen huge size"
+
+# No fixed release short of a major upgrade of the tool that pulls it in.
+[[IgnoredVulns]]
+id = "GHSA-g3hv-75wg-m249"
+ignoreUntil = 2027-02-01
+reason = "minimatch 10.2.5: dev-only (typescript-eslint, the shadcn CLI's ts-morph)"
+
+# minimatch 10.2.5: the fix is minimatch 11 (a major), and typescript-eslint and ts-morph
+# (the shadcn CLI, a code generator run by hand) pin 10. Time-boxed: the next release
+# upgrades eslint / typescript-eslint / shadcn and removes this entry.
+[[IgnoredVulns]]
+id = "GHSA-c859-jr93-m5j4"
+ignoreUntil = 2027-01-03
+reason = "minimatch 10.2.5: dev-only (typescript-eslint, the shadcn CLI's ts-morph); fixed only in 11.x"
+
+[[IgnoredVulns]]
+id = "GHSA-67mh-4wv8-2f99"
+ignoreUntil = 2027-02-01
+reason = "esbuild 0.18.20: dev-only (drizzle-kit via @esbuild-kit); its dev server is never started"

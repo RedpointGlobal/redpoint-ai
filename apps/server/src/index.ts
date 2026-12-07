@@ -63,6 +63,20 @@ import { SERVE_MODE } from "./lib/serve-mode.js";
 
 await seedDefaults();
 
+// The boot model check (Azure only — mirrors the orchestrator): the deployment must
+// report the pinned, evaluated model version (config/boot-model-check.ts), or the
+// server does not start.
+{
+  const { pickDefaultProvider } = await import("./store/seed.js");
+  const { bootModelCheck } = await import("./config/boot-model-check.js");
+  const result = await bootModelCheck(process.env, pickDefaultProvider());
+  if ("error" in result) {
+    console.error(`[server] REFUSED — ${result.error}`);
+    process.exit(78);
+  }
+  if ("ok" in result) console.log(`[server] model check ok: ${result.modelId}`);
+}
+
 const app = new Hono();
 
 // CORS: the web UI's origin only (./cors.ts) — never "*".

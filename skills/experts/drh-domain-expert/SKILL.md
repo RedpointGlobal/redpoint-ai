@@ -665,6 +665,12 @@ The following link to the volatile, full-fidelity detail that this body intentio
 
 **DRH web UI — Reporting**: `/cdp/reporting`.
 
+## Call conventions (the same facts as the foundation notes)
+
+Data Readiness Hub identifiers are numeric or string, consistently by entity:
+- **Numeric** — database, source, feed, feed-run / match-run / rpi-sync-run, data-quality.
+- **String** — subject-area, schedule, aggs-schedule, job, automation.
+
 ## Lane boundaries kept
 
 Platform topology, terminology, and the glossary remain the foundation expert's. Connectors and deployment/architecture models are DM-native/foundation concerns and are out of scope. The RPI **baseline configuration** is in lane — it is the fourth DRH component and the substrate beneath Smart Activation (section 6) — but the **design of novel campaigns, offers, real-time interactions, and content** in the thick client remains the interaction expert's depth, along with the match-rule catalog and merge/split internals.

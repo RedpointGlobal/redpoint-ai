@@ -182,9 +182,9 @@ function expectCanonicalPair(rows: Row[]): void {
   expect(rows.map((r) => r.name).sort()).toEqual(
     [WORKSPACE_NAMES.drh, WORKSPACE_NAMES.rpi].sort(),
   );
-  for (const [key, short, port] of [
-    ["rpi", "RPI", ":3002"],
-    ["drh", "DRH", ":3003"],
+  for (const [key, short] of [
+    ["rpi", "RPI"],
+    ["drh", "DRH"],
   ] as const) {
     const row = rows.find((r) => r.name === WORKSPACE_NAMES[key])!;
     expect(JSON.parse(row.config).shortName).toBe(short);
@@ -192,7 +192,9 @@ function expectCanonicalPair(rows: Row[]): void {
     expect(row.description).toContain(
       `${short} foundation + domain knowledge experts are loaded`,
     );
-    expect(row.description).toEndWith(`available on port ${port}`);
+    // The MCP servers are internal parts of the app: the card never names their port.
+    expect(row.description).toEndWith("are loaded.");
+    expect(row.description).not.toMatch(/port|:300\d/);
   }
 }
 

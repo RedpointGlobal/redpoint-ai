@@ -101,10 +101,11 @@ describe("parser", () => {
     expect(scopesOf("COMPOSE_PROJECT_NAME")).toEqual(["container"]);
   });
 
-  it("flags the 5 secrets", () => {
+  it("flags the fixture's 5 secrets (every SECRET_KEYS member it carries)", () => {
     const { vars } = parseScopedEnv(FIXTURE);
     const secrets = vars.filter((v) => v.secret).map((v) => v.key).sort();
-    expect(secrets).toEqual([...SECRET_KEYS].sort());
+    expect(secrets).toEqual([...SECRET_KEYS].filter((k) => vars.some((v) => v.key === k)).sort());
+    expect(secrets).toHaveLength(5);
   });
 
   it("FAILS loud on an untagged var (no #@scope block)", () => {
@@ -131,7 +132,8 @@ describe("generated .env.example", () => {
     // full superset
     expect([...kv.keys()].sort()).toEqual(vars.map((v) => v.key).sort());
     // secrets empty
-    for (const s of SECRET_KEYS) expect(kv.get(s)).toBe("");
+    for (const s of SECRET_KEYS) if (kv.has(s)) expect(kv.get(s)).toBe("");
+    expect([...SECRET_KEYS].filter((s) => kv.has(s))).toHaveLength(5);
   });
 
   it("genericizes hosts and never emits a real vault value", () => {
@@ -322,16 +324,114 @@ describe("AUTH_REQUIRED per scope", () => {
   // The standalone executables run in service-credential mode (false); the hosted
   // app requires sign-in (true). A binary zip shipping true demands a bearer token,
   // so the account in its .env is never used.
-  const committed = parseScopedEnv(readFileSync(join(import.meta.dir, "../../.env.example"), "utf8")).vars;
   const authOf = (text: string) => new Map(parseArtifactKV(text)).get("AUTH_REQUIRED");
 
-  for (const [name, vars] of [["fixture", parseScopedEnv(FIXTURE).vars], ["committed root .env.example", committed]] as const) {
-    it(`${name}: the RPI and DRH binary templates ship false`, () => {
-      expect(authOf(renderBinaryTemplate(vars, "mcp-rpi", "RPI MCP Server"))).toBe("false");
-      expect(authOf(renderBinaryTemplate(vars, "mcp-drh", "DRH MCP Server"))).toBe("false");
-    });
-    it(`${name}: the hosted app's .env.example stays true`, () => {
-      expect(authOf(renderEnvExample(vars))).toBe("true");
-    });
-  }
+  it("fixture: the RPI and DRH binary templates ship false", () => {
+    const vars = parseScopedEnv(FIXTURE).vars;
+    expect(authOf(renderBinaryTemplate(vars, "mcp-rpi", "RPI MCP Server"))).toBe("false");
+    expect(authOf(renderBinaryTemplate(vars, "mcp-drh", "DRH MCP Server"))).toBe("false");
+  });
+  it("fixture: the hosted app's .env.example stays true", () => {
+    expect(authOf(renderEnvExample(parseScopedEnv(FIXTURE).vars))).toBe("true");
+  });
+  it("the key table: the RPI and DRH binary templates ship false", () => {
+    expect(authOf(renderBinaryTemplate(binaryVars(), "mcp-rpi", "RPI MCP Server"))).toBe("false");
+    expect(authOf(renderBinaryTemplate(binaryVars(), "mcp-drh", "DRH MCP Server"))).toBe("false");
+  });
+  it("the key table: the committed .env.example (hosted app) stays true", () => {
+    expect(authOf(readFileSync(join(import.meta.dir, "../../.env.example"), "utf8"))).toBe("true");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The key table (ENV_KEYS): the minimal example, the binaries' templates, the
+// classification of every key the code reads, and the docs' optional table.
+// ---------------------------------------------------------------------------
+import { spawnSync } from "child_process";
+import {
+  ENV_KEYS,
+  EXAMPLE_LAYOUT,
+  binaryVars,
+  classificationProblems,
+  optionalSettingsRows,
+  renderMinimalExample,
+} from "../env-scopes";
+
+const REPO = join(import.meta.dir, "..", "..");
+const exampleKeys = Object.entries(ENV_KEYS).filter(([, d]) => d.kind === "example").map(([k]) => k).sort();
+const codeReads = () =>
+  new Set(
+    spawnSync(
+      "grep",
+      ["-rhoE", String.raw`(process\.env|Bun\.env)(\.[A-Z][A-Z0-9_]+|\["[A-Z][A-Z0-9_]+"\])|env\.[A-Z][A-Z0-9_]{2,}\b`, "apps", "packages", "--include=*.ts", "--include=*.tsx", "--include=*.mjs", "--exclude-dir=node_modules", "--exclude-dir=dist", "--exclude-dir=.next"],
+      { cwd: REPO, encoding: "utf8" },
+    ).stdout.match(/[A-Z][A-Z0-9_]{2,}/g) ?? [],
+  );
+
+describe("the key table — the minimal, accurate example", () => {
+  const example = renderMinimalExample();
+  const lines = example.split("\n");
+  it("renders exactly the example keys (the two alternative providers commented), every secret empty", () => {
+    const active = parseArtifactKV(example).map(([k]) => k);
+    const commented = lines.filter((l) => /^# [A-Z][A-Z0-9_]+=/.test(l)).map((l) => l.slice(2).split("=")[0]!);
+    expect([...active, ...commented].sort()).toEqual(exampleKeys);
+    expect(commented.sort()).toEqual(["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]);
+    for (const [k, v] of parseArtifactKV(example)) if (SECRET_KEYS.has(k)) expect([k, v]).toEqual([k, ""]);
+  });
+  it("only placeholders: no real host, tenant id or email shape", () => {
+    for (const [k, v] of parseArtifactKV(example)) {
+      expect([k, /[0-9a-f]{8}-[0-9a-f]{4}|@/i.test(v)]).toEqual([k, false]);
+      if (/^https?:\/\//.test(v)) expect([k, v.endsWith(".example.com")]).toEqual([k, true]);
+    }
+  });
+  it("the committed root and bundle examples ARE the render (bun run gen:env)", () => {
+    expect(readFileSync(join(REPO, ".env.example"), "utf8")).toBe(example);
+    expect(readFileSync(join(REPO, "packaging", "docker-bundle", ".env.example"), "utf8")).toBe(example);
+  });
+  it("the shared DRH login is called what it is", () => {
+    expect(example).toContain("# A shared DRH login: every user reaches DRH as this account (the app doesn't pass a user's sign-in to DRH)\nDRH_PROXY_USER=\nDRH_PROXY_PASS=");
+  });
+});
+
+describe("the key table — classification holds against the code", () => {
+  it("every key the code reads is classified; required ⊆ example; every example / optional key is read (or compose-consumed)", () => {
+    expect(classificationProblems(codeReads())).toEqual([]);
+  });
+  it("TRIP: an unclassified read, a required key outside the example, an unread optional key — each named", () => {
+    const reads = codeReads();
+    expect(classificationProblems(new Set([...reads, "BRAND_NEW_SETTING"]))).toEqual(["BRAND_NEW_SETTING is read by the code but not classified in ENV_KEYS"]);
+    const withoutLogLevel = new Set([...reads].filter((k) => k !== "LOG_LEVEL"));
+    expect(classificationProblems(withoutLogLevel)).toEqual(["LOG_LEVEL is classified optional but no code reads it"]);
+    const saved = ENV_KEYS.LOG_LEVEL!;
+    ENV_KEYS.LOG_LEVEL = { ...saved, required: true };
+    try {
+      expect(classificationProblems(reads)).toContain("LOG_LEVEL is required but not in the example");
+    } finally {
+      ENV_KEYS.LOG_LEVEL = saved;
+    }
+  });
+  it("EXAMPLE_LAYOUT lists exactly the example keys", () => {
+    expect(EXAMPLE_LAYOUT.flatMap((b) => b.keys.map((k) => k.key)).sort()).toEqual(exampleKeys);
+  });
+  it("every optional key has its row in docs/getting-started.md's Optional settings table", () => {
+    const docs = readFileSync(join(REPO, "docs", "getting-started.md"), "utf8");
+    const section = docs.slice(docs.indexOf("### Optional settings"));
+    for (const row of optionalSettingsRows()) expect({ row, present: section.includes(row) }).toEqual({ row, present: true });
+  });
+});
+
+describe("the key table — the binaries' templates (unchanged keys, from the table)", () => {
+  it("mcp-rpi = exactly AUTH_REQUIRED + 8 RPI vars; mcp-drh = AUTH_REQUIRED + 6 DRH vars; secrets empty", () => {
+    const rpi = renderBinaryTemplate(binaryVars(), "mcp-rpi", "RPI MCP Server");
+    const drh = renderBinaryTemplate(binaryVars(), "mcp-drh", "DRH MCP Server");
+    expect(keysOf(rpi)).toEqual([...RPI_KEYS].sort());
+    expect(keysOf(drh)).toEqual([...DRH_KEYS].sort());
+    for (const text of [rpi, drh]) for (const [k, v] of parseArtifactKV(text)) if (SECRET_KEYS.has(k)) expect([k, v]).toEqual([k, ""]);
+  });
+  it("both packages' copy-dist-templates render from the table, not from the committed example", () => {
+    for (const pkg of ["mcp-rpi", "mcp-drh"]) {
+      const src = readFileSync(join(REPO, "packages", pkg, "scripts", "copy-dist-templates.ts"), "utf8");
+      expect({ pkg, fromTable: src.includes("binaryVars(),"), fromExample: /parseScopedEnv\(readFileSync/.test(src) }).toEqual({ pkg, fromTable: true, fromExample: false });
+    }
+  });
 });

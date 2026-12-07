@@ -16,7 +16,7 @@
  * generated types (rpi-api.generated.ts) come from. MUST be bumped in lockstep when
  * the types are regenerated against a newer spec (see `bun run generate:types:rpi`).
  */
-export const BUILT_AGAINST_API_VERSION = "7.8";
+export const BUILT_AGAINST_API_VERSION = "7.9";
 
 /**
  * Extract "MAJOR.MINOR" from an RPI version string ("7.7.0.0" → "7.7", "7.7" → "7.7").

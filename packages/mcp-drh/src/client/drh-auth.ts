@@ -1,8 +1,8 @@
 /**
  * DRH Authentication Service.
  *
- * DRH auth is Keycloak `signon`/`signoff` (not OAuth2 client-credentials), on
- * the v2 auth API: POST /api/v2/auth/signon with `{username, password}`
+ * DRH auth is Keycloak `signon`/`signoff` (NOT OAuth2 client-credentials like
+ * RPI), on the v2 auth API: POST /api/v2/auth/signon with `{username, password}`
  * returns `{ accessToken, refreshToken, expiresAfter, idleTimeout, … }` (the legacy
  * /api-op/v1/auth/* calls are deprecated for us). We cache the service-account
  * (proxy) accessToken for 90% of its `expiresAfter` (seconds), so it is renewed
@@ -12,6 +12,9 @@
  * refreshToken is not used. The token is sent as `Authorization: Bearer <token>`.
  * Only the auth calls moved: the DATA endpoints and the token check stay on
  * /api-op/v1/*, which accept the v2 accessToken.
+ *
+ * Structure mirrors packages/mcp-rpi/src/client/rpi-auth.ts (intentional copy;
+ * mcp-rpi is not refactored into a shared lib).
  */
 
 import { createHash } from "crypto";

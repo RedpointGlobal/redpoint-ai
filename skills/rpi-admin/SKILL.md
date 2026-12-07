@@ -1,7 +1,7 @@
 ---
 name: rpi-admin
 title: RPI Admin, Identity & Diagnostics
-description: Connectivity, authentication, the authenticated CALLER's own identity, and cluster diagnostics/audit — covers "am I logged in?", "who am I / my profile", "which clients can I access? / my clients / list my clients" (the tenants the CALLER can reach — get_user_client_list, user-scoped, works per-user), "my recent items", "is my token valid?", "is the connection working?", login settings, the cluster API error log, and the CLUSTER/system-wide audit history. The skill for questions about ME (the caller) and about connectivity/diagnostics. (For SYSTEM HEALTH — "is the system up?", "any alerts?", "is RPI healthy?" — use rpi-health. For the CLUSTER-WIDE list of ALL tenants — "all clients", "every tenant" — use rpi-clients. For a CLIENT/tenant's own audit trail — "my audit history" — use rpi-operations. For a specific CLIENT's user directory use rpi-users-permissions; for CLUSTER-level users use rpi-cluster.) Read-only; no user-data writes.
+description: Connectivity, authentication, the authenticated CALLER's own identity, and cluster diagnostics/audit — covers "am I logged in?", "who am I / my profile", "which clients can I access? / my clients / my RPI clients / list my clients / my tenants" (the tenants the CALLER can reach — get_user_client_list, user-scoped, works per-user), "my recent items", "is my token valid?", "is the connection working?", login settings, the cluster API error log, and the CLUSTER/system-wide audit history. The skill for questions about ME (the caller) and about connectivity/diagnostics. (For SYSTEM HEALTH — "is the system up?", "any alerts?", "is RPI healthy?" — use rpi-health. For the CLUSTER-WIDE list of ALL tenants — "all clients", "every tenant" — use rpi-clients. For a CLIENT/tenant's own audit trail — "my audit history" — use rpi-operations. For a specific CLIENT's user directory use rpi-users-permissions; for CLUSTER-level users use rpi-cluster.) Read-only; no user-data writes.
 type: action
 clientIdFoundation: true
 mcpToolFilter:
@@ -109,6 +109,7 @@ Apply foundation guidance: respect `clientId` where applicable, surface raw erro
 
 ## Display guidance recap
 
+- Client list (`get_user_client_list`): when an entry is marked active (`active: true`, its name ending "(active)"), ALWAYS show "(active)" next to that tenant — also when it is the only one — so the user sees which tenant the conversation works in.
 - Error log: show the most recent first; truncate stack traces only if the user explicitly wants brief output.
 - Audit: chronological order; include actor identity (user/service account/system).
 - Connection-verify: structured key/value rendering of the result; don't reformat field names.

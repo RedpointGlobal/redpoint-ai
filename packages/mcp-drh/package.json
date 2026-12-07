@@ -16,7 +16,7 @@
     ".": "./src/server.ts"
   },
   "scripts": {
-    "dev": "bun --hot run src/http.ts",
+    "dev": "AUTH_REQUIRED=false bun --hot run src/http.ts",
     "start:http": "bun run src/http.ts",
     "build:linux": "bun build --compile --target=bun-linux-x64 src/http.ts --outfile dist/rp-drh-mcp-linux-x64/rp-drh-mcp-linux",
     "test": "bun test",
@@ -33,7 +33,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.0",
-    "hono": "4.13.13",
+    "hono": "4.13.16",
     "zod": "4.6.6"
   },
   "devDependencies": {

@@ -5,6 +5,183 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [7.200]
+
+### Fixed — found by a clean-clone run of the public docs
+
+- **A failed chat request says so.** When the chat request fails (an HTTP error from the chat route, a dropped connection), the answer bubble shows "No answer: the request failed." with the error, instead of staying empty.
+- **`bun run check`**:
+  - `--running` probes all four endpoints `bun run dev` serves, the DRH MCP server (:3003) included;
+  - each probe waits up to 60 s, so the web page's first compile on a fresh `bun run dev` no longer reads as down;
+  - the .env check asks for ONE LLM provider: an Azure-configured .env no longer warns that the Anthropic and OpenAI keys are unset, and `.env.example`'s placeholder RPI URL counts as unset;
+  - its hint names `bun run dev` only (the dev compose doesn't publish the MCP servers).
+- **The workspace cards no longer name the MCP servers' ports** (they are internal parts of the app). Existing installs get the new text at the next start.
+- **`bun run build:bundle`**: when its bundle smoke fails, the warning points at the smoke's own reason (e.g. sign-in on with no `SMOKE_LOGIN_USER` / `SMOKE_LOGIN_PASS`) instead of assuming a network problem; CONTRIBUTING says to set them.
+
+- **The DRH binary zip's launchers and README.txt described the RPI server** (port 3002, `RPI_*` keys, its health name); they now describe the DRH server (3003, `DRH_*` including `DRH_DEFAULT_DATABASE_ID`, which the database tools need, and `drh-mcp-server`). Both servers' launchers drop the fixed "Port: 3002" banner and the macOS text (macOS builds are disabled), and their troubleshooting quotes the real degraded-mode message.
+- **The dev compose forwards `AZURE_OPENAI_DEPLOYMENT_ID` and `A2A_AUTH_MODE`** to the server (without them the seed used its default deployment and A2A never started).
+
+### Docs
+
+- **An independent audit of the docs against the code**: the wrong, stale or contradicted lines are corrected or deleted across README, getting-started, CONTRIBUTING, faq, api, providers, workspaces, skills, architecture, the MCP server docs and the eval README. Among them:
+  - getting-started's install path copies `.env.example` to `.env` BEFORE `bun run dev` (with sign-in on, the server refuses to start without `AUTH_SECRET`), and the binaries' build lines no longer `cd` from one package into the other;
+  - the chat endpoint streams the AI SDK UI-message stream (AG-UI events come from the run stream); `/providers` returns all four providers with `configured`; `X-RPI-Token` is a third accepted credential; `provider.baseUrl` isn't read, and `provider.apiKey` applies to OpenAI and Azure only;
+  - workspaces are seeded from code (no create flow); a skill's `title` is required; the standalone RPI server needs `RPI_PIN_CLIENT_ID` in token mode (its docker snippet sets it).
+- Notes about earlier versions are removed from the docs (the history stays in this changelog).
+- The tool counts match what the servers list: RPI 198 of 225 (45 hand-written + 153 generated reads; `RPI_WRITE_TOOLS_ENABLED=true` adds 19 authoring tools), DRH 57 of 93; the binaries' quick start said 47 and 93. A test holds every stated count to the servers' pinned counts.
+- getting-started: the binary zips carry `.env.example` only (no prefilled `.env`), and the build's evidence is the zips (`release:zip` removes the staging folders).
+- faq / architecture: the DRH card shows only when `DRH_API_URL` is set; RPI's one write switch.
+
+## [7.199]
+
+### Fixed
+
+- **The RPI MCP server starts in token mode again.** Since 7.198 it refuses to start with `AUTH_REQUIRED=true` unless `RPI_PIN_CLIENT_ID` is set (`false` = users pick their RPI tenant; `true` = it serves only `RPI_DEFAULT_CLIENT_ID`). `.env.example` now lists it, set to `false`.
+- **The DRH MCP server runs on its account everywhere.** The app passes a user's sign-in to the RPI server only, so DRH always runs as the shared DRH login: `bun run dev`, the dev compose and the docker bundle start it with `AUTH_REQUIRED=false`, the one per-service override (`scripts/env-scopes.ts`, checked by `check:env`). The docs now say so.
+- **A2A accepts an SSO user's token** (`A2A_AUTH_MODE=oidc`, `apps/server/src/a2a/auth.ts`). A token from the RPI login realm was refused because its user id was compared with RPI's, and the realm's id and RPI's id are different ids for the same user. Now its name is read only when the token is signed by the realm (signature, issuer and expiry checked locally); RPI still validates the token and supplies the identity.
+- **The server and both MCP servers share one network namespace** in the docker bundle and the dev compose (`net` holds it): they meet on localhost, which an MCP server running on one account needs (it binds the loopback and answers only this machine). The web reaches the server by the `server` alias.
+- **The chat shows nothing for a chart, stat card or dashboard the agent's input rejected**, instead of drawing an empty or broken one (`apps/web/lib/render-result.ts`).
+
+### Changed — exposure
+
+- **The MCP servers are internal parts of the app and are never published.** The dev compose publishes only the web UI (3001), the app server's API (3000) and A2A (4100, which answers only with `A2A_ENABLED=true`), each on 127.0.0.1; it no longer publishes 3002 / 3003 or postgres's 5432. The docker bundle publishes only the web UI. Tests hold both lists; docs/architecture.md and docs/rpi-mcp-server.md say so.
+- The bundle's Windows launcher waits for both MCP servers to answer before it opens the app (`apps/server/src/sidecars-ready.ts`), and the bundle smoke checks them.
+
+### Changed — routing and skills
+
+- **Router guidelines**: Guideline 5 says how to tell an identifier's type from its shape; Guideline 11 routes by what the user wants back (the verb is only a hint); `execute_skill`'s `operation` parameter says what each operation returns.
+- **Skills**:
+  - `rpi-selection-rules`: a count or waterfall runs on Standard rules only (a Basic rule's count job fails in RPI); it says a Basic rule can't be counted instead of starting one.
+  - `rpi-foundation-expert`: operations are listed in the dispatch catalog.
+  - `rpi-admin`: a clearer description.
+  - `rpi-clients`: the active tenant is the one the caller selected, else `RPI_DEFAULT_CLIENT_ID`.
+  - `drh-schedules`: adds `drh_search_automation_logs`.
+  - `rpi-domain-expert` / `drh-domain-expert`: call conventions.
+
+### Changed — the routing eval
+
+- **`tests/integration/`** is current:
+  - the judge is its own module (`judge.ts`, with its tests);
+  - a scenario can hold every call of a tool (`everyToolCall`) and the answer's text (`textMatches` / `textNotMatches`);
+  - the count scenario runs ONE count job on one fixture rule and fails if the count errors. The rule is yours: `EVAL_COUNT_RULE_NAME` (a test-only setting, set on the command line) names a Standard rule in your tenant; its id is resolved at startup, and an unset or unmatched name fails the scenario, naming the setting.
+  - A run retries a flaky scenario once and prints a run summary (`eval-run.ts`).
+- `bun run test:robustness` runs the paraphrase robustness suite (`tests/robustness-eval/`).
+
+### Security
+
+- `osv-scanner.toml` drops its deepmerge entry (GHSA-gcqx-w48m-w2h4): the advisory was withdrawn.
+
+## [7.198]
+
+### Changed — the in-tree MCP servers are current
+
+- **`packages/mcp-rpi` 7.227 → 7.254 and `packages/mcp-drh` 7.215 → 7.229**: the servers' sources and tests come over from their release lines; this repository keeps its own packaging (`build:all`, `release:zip`, the Dockerfiles), so the documented build flow is unchanged. The RPI server gains 20 tools (222; none removed) and, among the fixes since 7.227:
+  - the authoring (write) tools behind `RPI_WRITE_TOOLS_ENABLED`, **off by default** (read-only); nothing in this repository turns it on;
+  - an optional Entra On-Behalf-Of mode for an Entra-backed RPI (`RPI_MCP_ENTRA_*`), off unless configured;
+  - `run_selection_rule_count` / `_waterfall` describe Standard selection rules only (a Basic rule's count job fails in RPI);
+  - the delete-call budget fix.
+  - The DRH server gains `DRH_TENANT_SCOPE` (default `pinned`).
+- The new settings are classified in `scripts/env-scopes.ts` and listed in docs/getting-started.md's "Optional settings"; `RPI_MCP_ENTRA_CLIENT_SECRET` joins the secrets the leak gate guards. The app server's mirrors of the RPI server's rate-limit and OIDC-discovery code are synced.
+
+### Changed — the Azure model: gpt-6-luna, checked at startup
+
+- **On Azure the app runs on gpt-6-luna (version 2026-09-22), pinned in code** (`apps/server/src/config/model-pin.ts`). `AZURE_OPENAI_DEPLOYMENT_ID` names your deployment of it (default `gpt-6-luna`). At startup one 1-token call checks that the deployment runs that version; otherwise the server refuses to start, naming the deployment, the model it runs and the one required — also when the deployment refuses the request outright (a deployment of another model rejects `reasoning_effort` with HTTP 400; that refusal is named as the mismatch it is). `AZURE_OPENAI_MODEL` no longer chooses the Azure model. Anthropic and OpenAI are unchanged.
+- **gpt-6-luna is called as a chat model**: `reasoning_effort: "none"` (which keeps function tools and temperature 0) and `max_completion_tokens` instead of `max_tokens` (`apps/server/src/config/model-tuning.ts`). Before this, a reasoning-model deployment refused every call ("`max_tokens` is not supported with this model").
+- `.env.example`, getting-started, the FAQ and docs/providers.md say which Azure deployment works.
+
+## [7.197]
+
+### Fixed
+
+- **No real login in the skills' examples**: the `rpi-audiences` skill's example folder path now uses a placeholder user (`Users\jdoe\…`) instead of a real RPI login.
+
+## [7.196]
+
+### Security
+
+- **cross-spawn 7.1.2** (root override; reached through `@modelcontextprotocol/sdk`, the shadcn CLI and eslint): fixes GHSA-ghv9-86vm-4v8m (CVE-2026-137199), GHSA-m6qr-m48x-3xhh (CVE-2026-137198) and GHSA-w3gc-668g-rf8f (CVE-2026-137197).
+- **js-yaml 4.3.2 under `@redocly/openapi-core`**: the override `@redocly/openapi-core` 1.34.24 (inside `openapi-typescript` 7.13.0's range; its dependencies are 1.34.11's except js-yaml 4.1.1 → 4.3.2) fixes GHSA-2883-xcg3-v3hh, GHSA-52cp-r559-cp3m, GHSA-5p4m-2wfm-xmqj and GHSA-h67p-54hq-rp68; their four accepted entries are removed from `osv-scanner.toml`. The generated API types are unchanged (byte-identical output from the same spec). The top-level js-yaml stays 3.15.2: `gray-matter`, which reads every SKILL.md, needs js-yaml 3.
+- **next 16.4.5** (from 16.4.1): fixes GHSA-7qx7-33qx-rqx2, GHSA-f3mh-rxg3-f5g2, GHSA-mfr8-8qww-v76h, GHSA-pc58-hwjq-p385, GHSA-rhh4-g77r-r9qj, GHSA-vc7v-qv4w-wrv8 and GHSA-vvgp-ww4w-46vf.
+- **The docker bundle's zip is written with `adm-zip`; `archiver` is gone** (`scripts/bundle-zip.ts`: entries at the zip root, STORED, made on Unix, `.env` 0600). `bun.lock` loses archiver's glob 10.5.0 / minimatch 9.0.9 chain: GHSA-c6wh-w8c3-cv3g and GHSA-3g3m-2fjr-6pw4 (glob) and GHSA-c859-jr93-m5j4 for minimatch 9.0.9; the glob acceptance is removed.
+- **minimatch 10.2.5 stays, accepted until 2027-01-03** (GHSA-c859-jr93-m5j4): only typescript-eslint and the shadcn CLI's ts-morph (a code generator run by hand) reach it, and the fix is minimatch 11, a major they don't take. The next release upgrades eslint / typescript-eslint / shadcn and removes the entry.
+
+### Changed — a minimal, accurate .env.example
+
+- **`.env.example` holds only what a deployment sets** — 17 keys (sign-in, the model, RPI, DRH, the Docker bundle's project name) plus the two alternative providers, commented; one comment each, secrets empty, placeholders only. The packaging/docker-bundle copy is the same file. Every other setting has a default and is listed once, in docs/getting-started.md's new "Optional settings" table. Removed from the example: `AZURE_OPENAI_API_VERSION`, `INSTRUMENTATION_*`, `RPI_URL_ALLOWLIST`, `RPI_AI_AGENT_REDIRECT_URL`, `RPI_PROXY_ENABLED`, `DRH_PROXY_ENABLED` (all defaulted) and `GOOGLE_GENERATIVE_AI_API_KEY` (the seed doesn't select it).
+- **`scripts/env-scopes.ts` classifies every key the code reads, once** (`ENV_KEYS`: example / optional / internal / test-only, and the artifacts that read it). `bun run gen:env` now renders the examples from that table instead of from the operator's root `.env`; the standalone servers' `.env.example` templates render from it too (unchanged, byte for byte). `check:env` and a unit test fail when the code reads an unclassified key, when a required key is missing from the example, when an example or optional key is no longer read, or when an optional key lacks its docs row. The leak, scope and compose guards are unchanged.
+- **The docs match the code**: `AUTH_REQUIRED` defaults to `true` (anything but `"false"`), where getting-started and the FAQ said `false`; the FAQ describes the web sign-in (native RPI credentials, or SSO when RPI offers it); docs/providers.md says the seed picks the provider from `.env` (no per-workspace switching; Google and Ollama only through a seed change) and describes Azure deployment quotas without naming any one deployment.
+
+## [7.195]
+
+### Changed
+
+- **The self-host bundle publishes only the web app.** `packaging/docker-bundle/docker-compose.yml` no longer publishes the app server (3000) or the two MCP servers (3002, 3003): the web reaches the server through its same-origin `/api/proxy/*` routes and the server reaches the MCP servers by service name, so only the web app (3001, login-gated) is reachable. A client that wants an MCP server directly runs the standalone server. The launcher and quick start list only 3001; the bundle smoke checks the server's health inside its container. The dev compose binds every port to 127.0.0.1. Tests render both composes with `docker compose config` and assert the exact published set.
+
+## [7.194]
+
+### Security
+
+- **hono 4.13.16** (GHSA-h7mg-cq63-vhpq: the RegExpRouter skips wildcard middleware for some route sets and for paths with an encoded line terminator; GHSA-4m76-xfj5-7975: `mount()` can forward a path that bypasses middleware scoped inside the mount prefix; GHSA-4h7h-rv7c-7m2v: `validator('form')` skips validation for some multipart requests; GHSA-46wx-v44x-9hh2: `csrf()` does not check hyperlink-auditing requests; GHSA-3gg2-335m-rxc6: the `css` helper can leave a split closing tag unescaped). It was pinned at 4.13.13. The first is the one that matters here: wildcard (`/*`) middleware could be skipped. `osv-scanner` now reports no issues.
+
+## [7.193]
+
+### Security
+
+- **@hono/node-server 2.1.6** (GHSA-jpvv-r467-5p4w: a backslash in the request path is read as a path separator, so a request can reach a route a reverse proxy's path rules block; GHSA-qv5m-9pm6-hqp3: an `ECONNRESET` during an asynchronous WebSocket upgrade crashes the process). The override pinned 2.1.3; both were reported by a lockfile scan, and `osv-scanner` now reports no issues. The override note, which still named 1.19.15, now names what is pinned.
+
+## [7.192]
+
+### Changed
+
+- **The RPI MCP server is built against RPI 7.9** (was 7.8). Its generated types and generated read tools are regenerated from the 7.9 Integration API spec; the read surface is unchanged (the same 197 listed tools, same inputs). 7.9's changes to existing operations are additive. Its internal test routes (`/unit-tests/…`) are excluded from the generated surface, as the earlier `/qa-…` routes were, and the version check reports a 7.9 instance as the match. The post-generation sanitizer also drops the upstream spec's own work-item references from vendored descriptions.
+- **The RPI MCP server's image runs as `rpi`, uid/gid 7777** (`USER 7777:7777`; was uid 1000): the uid RPI itself runs as, so one `runAsUser` fits the whole deployment. Numeric, so a Kubernetes `runAsNonRoot` check can verify it, and the process never runs in group 0.
+
+## [7.191]
+
+### Fixed
+
+- **A question naming the active tenant no longer comes back as an empty "Here are the interactions…".** About 1 in 20 times the router passed the active tenant's name into a dispatch; the sub-agent couldn't see which tenant was active, read the name as a different tenant, bounced ("I need to switch to that tenant") with no tool call — and the router presented that as results with nothing under them. Now:
+  - the tenant-taking sub-agents (`clientIdFoundation`) are told the conversation's active tenant, read at dispatch time (`activeTenantSubAgentLine`, wired in routes/chat.ts);
+  - their clientId contract (case 3) ignores a tenant name only when it is EXACTLY the active tenant's (ignoring case); any other name — including a partial / near match — bounces to the parent's `set_active_tenant`, never a guess;
+  - a dispatched action/hybrid skill whose sub-agent called NO tool returns its words behind a marker (`NO_TOOL_CALL_NOTE`: it fetched no data — don't present it as results). An empty result from a real tool call is unaffected.
+
+## [7.190]
+
+### Fixed
+
+- **A question naming the active tenant ("show me the interactions in the Acme client") is answered in it, not detoured through the cluster-admin client directory.** The router was never told which tenant was active, and three texts told it to resolve ANY tenant name through rpi-clients / `get_client_by_name` — a cluster-admin read, refused for most users, so the answer gave up. Now:
+  - the router prompt names the conversation's active tenant, per turn right after the date (`activeTenantPreamble`, routes/chat.ts): a question naming it needs no tenant step;
+  - rpi-foundation-expert: the active tenant needs nothing; another accessible tenant is a `set_active_tenant` switch; never resolve a tenant name through rpi-clients to scope a request. rpi-clients no longer offers itself for scoping (its "Acme" example and its "Setup / handoff" workflow); the sub-agent `clientId` preamble's case 3 points the parent at `set_active_tenant`;
+  - `set_active_tenant` lists the caller's tenants as the tenant gate does: as the caller with a caller token, else through the RPI MCP server's own `get_user_client_list` (it refused every switch without a caller token); fail closed.
+
+## [7.189]
+
+### Tests
+
+- **The routing eval covers the DRH fixes: six more Data Readiness Hub tool classes and three DRH by-name chains.** From the web app line: `drh-op-consolidation-rate`, `drh-op-database-summary`, `drh-op-feed-columns`, `drh-op-match-run-by-id`, `drh-op-processed-matches` and `drh-op-automation-logs`, and the chains `chain-drh-database-by-name`, `chain-drh-source-by-name` and `chain-drh-feed-by-name`. DRH has no by-name tools, so a DRH chain is judged on its id: every by-id call must carry the seeded record's exact id (any other id is an invented one), or the record was read from its list. The seed reads the first live DRH record (lowest id) through the running DRH MCP server's list tool; the chains run in the Data Readiness Hub workspace and skip when it isn't reachable. 80 routing and Data Readiness Hub scenarios + 8 chains (was 71 + 5).
+
+## [7.188]
+
+### Tests
+
+- **A regression guard for the body-parser decompression DoS (GHSA-27r3-jxmh-p828), on the A2A express path.** `body-parser` below 2.4.0 crashed the process on a compressed body followed by trailing bytes, before auth or routing. The test sends that body through the same `express.json({ limit: "2mb" })` wiring `runA2AServer` uses and checks the server answers an error and stays up. (The override to 2.4.0 is already here; the guard is the web app line's.)
+
+## [7.187]
+
+### Security
+
+- **A local pre-push vulnerability gate, with the vulnerabilities it accepts listed in `osv-scanner.toml`.** `bun install` arms `.githooks/pre-push` for this worktree only (`git config --worktree core.hooksPath .githooks`). For each pushed ref the hook scans that commit's `bun.lock` with a pinned, sha256-checked osv-scanner (v2.7.0) and blocks the push on any finding or on a scanner that can't run. Then it runs the repository's own pre-push hook. `osv-scanner.toml`, read from the pushed commit, accepts the 11 findings that 7.186 could not fix: 10 advisories, each with a reason (dev-only, or why the runtime copy isn't reachable) and an `ignoreUntil` of 2027-02-01. After that date they block pushes again. The release path never runs the scanner. The gate code is the same as on the web app, orchestrator and MCP server lines.
+
+## [7.186]
+
+### Security
+
+- **Dependency overrides bring 18 of 29 known advisories in `bun.lock` to fixed releases.** The web app line's set (7.352): `@hono/node-server` 1.19.15 → 2.1.3 (as on the MCP server lines since RPI 7.228 / DRH 7.216), `@ai-sdk/provider-utils` 4.0.33, `postcss` 8.5.23 (which also drops `nanoid` 3.3.11), `browserslist` 4.28.7, `source-map-js` 1.2.2, `baseline-browser-mapping` 2.11.0, `postcss-selector-parser` 7.1.6, `@babel/core` 7.29.6, `@humanfs/node` 0.16.8, `uuid` 11.1.1. Only those packages and their own dependencies moved. The other 11 are in packages installed at several major versions at once (`js-yaml` 4.1.1, pinned exactly by `@redocly/openapi-core`, beside 3.x and 4.3.x; `nanoid` 5) or with no fixed release short of a major (`glob`, `minimatch`, `esbuild` 0.18, `deepmerge`); they are listed, each with its reason, in the next release.
+
+### Fixed
+
+- **THIRD-PARTY-LICENSES.md lists only what `bun.lock` resolves.** Bun's package store isn't pruned, so it can hold versions an earlier install used; the generator now lists only the store entries `bun.lock` resolves (a fixture test holds it). 1019 packages.
+
 ## [7.185]
 
 ### Documentation

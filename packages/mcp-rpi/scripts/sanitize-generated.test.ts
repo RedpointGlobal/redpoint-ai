@@ -34,6 +34,19 @@ describe("sanitizeGeneratedTypes", () => {
     );
   });
 
+  it("drops the upstream spec's work-item references from description text, keeping the sentence", () => {
+    // Built from parts so this file itself names no ticket-shaped number.
+    const ticket = (prefix: string) => `(${prefix}#${"1".repeat(5)})`;
+    expect(sanitizeGeneratedTypes(`/** @description Always empty: the stored password is never returned ${ticket("")}. */`)).toBe(
+      "/** @description Always empty: the stored password is never returned. */",
+    );
+    expect(sanitizeGeneratedTypes(` *     its inputs and passes each one through once ${ticket("ADO ")}.`)).toBe(
+      " *     its inputs and passes each one through once.",
+    );
+    // A hex colour or an anchor without the parenthesised ticket shape is untouched.
+    expect(sanitizeGeneratedTypes("color #2a2a2a, see #section")).toBe("color #2a2a2a, see #section");
+  });
+
   it("is idempotent", () => {
     const once = sanitizeGeneratedTypes(
       "a@redpointglobal.com b@redpoint.net #Aa$deadbeef",

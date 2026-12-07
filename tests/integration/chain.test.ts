@@ -14,7 +14,7 @@
  * Workspace-portable: name is discovered dynamically. Empty workspace
  * (zero records of an entity type) → scenario skips, never fails.
  */
-import { beforeAll, describe, it, expect } from "bun:test";
+import { afterAll, beforeAll, describe, it, expect } from "bun:test";
 import {
   accuracyEvaluationEnvOk,
   buildChainCache,
@@ -22,12 +22,24 @@ import {
   getChainCache,
   getFinalText,
   getSubAgentToolCalls,
+  isWorkspaceUsable,
   percentiles,
-  resolveWorkspaceId,
+  resolveWorkspaceIdByName,
   runN,
   runPrompt,
 } from "./helpers.js";
 import { selectChainScenarios } from "./scenarios.js";
+// Relative, not the workspace alias — tests/ is not a workspace package.
+import { WORKSPACE_NAMES } from "../../packages/shared/src/index.js";
+import {
+  recordScenario,
+  recordSkipped,
+  recordSuiteError,
+  registerRetry,
+  retryFailedScenarios,
+  printRunSummary,
+  resolveEvalWorkspace,
+} from "./eval-run.js";
 
 const envCheck = accuracyEvaluationEnvOk();
 const shouldSkip = !envCheck.ok;
@@ -48,25 +60,41 @@ describe.skipIf(shouldSkip)(`LLM accuracy — chains`, () => {
     `[accuracy-evaluation/chains] running ${scenarios.length} scenarios × N=${n} (threshold=${THRESHOLD})`,
   );
 
+  let drhWorkspaceId: string | null = null;
+
   beforeAll(
     async () => {
       // Resolve the benchmark workspace by name first — fail-loud (RED) on a
       // missing target instead of skip-to-green. Must precede any runPrompt /
       // trace call, which read the resolved id.
-      await resolveWorkspaceId();
-      // One round-trip per cacheKey, sequential. Provider rate-limits
-      // concurrent multi-step calls per workspace, so parallel pre-flight
-      // risks 429s for marginal wall-time gain. Cache is single-shot;
-      // this hook runs once per test-file invocation.
-      await buildChainCache([
-        "clients",
-        "audiences",
-        "interactions",
-        "selectionRules",
-      ]);
+      try {
+        await resolveEvalWorkspace();
+        // One round-trip per cacheKey, sequential. Provider rate-limits
+        // concurrent multi-step calls per workspace, so parallel pre-flight
+        // risks 429s for marginal wall-time gain. Cache is single-shot;
+        // this hook runs once per test-file invocation.
+        await buildChainCache([...new Set(scenarios.map((s) => s.cacheKey))]);
+        // The DRH chains run in the Data Readiness Hub workspace, and only when it is
+        // usable (mcp-drh reachable) — as the routing suite's Data Readiness Hub block.
+        if (scenarios.some((s) => s.workspace === "drh")) {
+          const id = await resolveWorkspaceIdByName(WORKSPACE_NAMES.drh);
+          drhWorkspaceId = id && (await isWorkspaceUsable(id)) ? id : null;
+        }
+      } catch (err) {
+        recordSuiteError("chains: setup", err);
+        // The chain scenarios can't run without their cache — each one is a
+        // failure of this run, with the setup error as its reason.
+        const why = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        for (const s of scenarios) recordScenario(`chain:${s.id}`, false, `suite setup failed — ${why}`);
+        throw err;
+      }
     },
     TEST_TIMEOUT_MS,
   );
+  afterAll(async () => {
+    await retryFailedScenarios();
+    printRunSummary();
+  }, TEST_TIMEOUT_MS);
 
   for (const sc of scenarios) {
     it(
@@ -76,15 +104,23 @@ describe.skipIf(shouldSkip)(`LLM accuracy — chains`, () => {
         if (cache.error) {
           // This key's setup failed (e.g. a read the eval's login may not make): this
           // scenario fails with that reason; the other chains still run.
+          recordScenario(`chain:${sc.id}`, false, `setup failed — ${cache.error}`);
           throw new Error(`chain setup for ${sc.cacheKey}: ${cache.error}`);
         }
         if (!cache.name) {
+          recordSkipped(`chain:${sc.id}`, `no ${sc.cacheKey} records in workspace`);
           console.log(
             `  ${sc.id}: SKIP — no ${sc.cacheKey} records in workspace`,
           );
           return;
         }
+        if (sc.workspace === "drh" && !drhWorkspaceId) {
+          recordSkipped(`chain:${sc.id}`, "Data Readiness Hub not reachable");
+          console.log(`  ${sc.id}: SKIP — Data Readiness Hub not reachable`);
+          return;
+        }
         const prompt = sc.promptTemplate(cache.name);
+        const runOpts = sc.workspace === "drh" ? { workspaceId: drhWorkspaceId! } : undefined;
 
         const failFactory = (err: unknown) => ({
           passed: false,
@@ -105,11 +141,11 @@ describe.skipIf(shouldSkip)(`LLM accuracy — chains`, () => {
           error: err instanceof Error ? err.message : String(err),
         });
 
-        const { results, passRate, latencies, errors } = await runN(
-          n,
+        const attempt = (runs: number, label: string) => runN(
+          runs,
           async () => {
           const { traceEvents, durationMs, parentText, streamStats } =
-            await runPrompt(prompt);
+            await runPrompt(prompt, runOpts);
           const allDispatches = getAllDispatches(traceEvents);
           const finalText = getFinalText(traceEvents);
           const subAgentToolCalls = getSubAgentToolCalls(traceEvents);
@@ -126,17 +162,27 @@ describe.skipIf(shouldSkip)(`LLM accuracy — chains`, () => {
 
           // Path A: sub-agent tool-call inspection. The agent must have
           // issued a matching tool call with the cached name embedded
-          // somewhere in args. Accepts both _by_name (direct) and _by_id
-          // (after a name → id resolution step).
-          const toolCallOk = subAgentToolCalls.some((tc) => {
-            if (!sc.expectedToolNamePattern.test(tc.toolName)) return false;
-            const argsObj = (tc.args ?? {}) as Record<string, unknown>;
-            return Object.values(argsObj).some(
-              (v) =>
-                typeof v === "string" &&
-                v.toLowerCase().includes(nameLower),
+          // somewhere in args. A matchId chain (DRH: no by-name tools) is
+          // judged on the property that matters — no invented id: every by-id
+          // call carries the cached record's exact id, or (no by-id call) the
+          // record was read from its list. A by-id call with any other id fails.
+          const carriesId = (tc: { args: unknown }) =>
+            !!cache.id &&
+            Object.values((tc.args ?? {}) as Record<string, unknown>).some(
+              (v) => (typeof v === "string" || typeof v === "number") && String(v) === cache.id,
             );
-          });
+          const byIdCalls = subAgentToolCalls.filter((tc) => sc.expectedToolNamePattern.test(tc.toolName));
+          const toolCallOk = sc.matchId
+            ? byIdCalls.length > 0
+              ? byIdCalls.every(carriesId)
+              : subAgentToolCalls.some((tc) => sc.listToolPattern!.test(tc.toolName))
+            : byIdCalls.some((tc) =>
+                Object.values((tc.args ?? {}) as Record<string, unknown>).some(
+                  (v) =>
+                    typeof v === "string" &&
+                    v.toLowerCase().includes(nameLower),
+                ),
+              );
 
           const passed = routingOk && toolCallOk && (sc.outcomeAgnostic === true || textNameOk);
           return {
@@ -155,8 +201,12 @@ describe.skipIf(shouldSkip)(`LLM accuracy — chains`, () => {
           };
         },
           failFactory,
-          `chain:${sc.id}`,
+          label,
         );
+        registerRetry(`chain:${sc.id}`, async () =>
+          (await attempt(1, `retry:chain:${sc.id}`)).passRate >= THRESHOLD,
+        );
+        const { results, passRate, latencies, errors } = await attempt(n, `chain:${sc.id}`);
 
         const { p50, p95 } = percentiles(latencies);
         console.log(
@@ -185,6 +235,12 @@ describe.skipIf(shouldSkip)(`LLM accuracy — chains`, () => {
           );
         }
 
+        const f0 = failed[0];
+        recordScenario(
+          `chain:${sc.id}`,
+          passRate >= THRESHOLD,
+          f0?.error ?? `routing=${f0?.routingOk} text-name=${f0?.textNameOk} tool-call=${f0?.toolCallOk} dispatches=${JSON.stringify(f0?.allDispatches ?? [])}`,
+        );
         expect(
           passRate,
           `${sc.id} pass-rate ${(passRate * 100).toFixed(0)}% < threshold ${(THRESHOLD * 100).toFixed(0)}%`,

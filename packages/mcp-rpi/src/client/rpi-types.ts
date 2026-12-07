@@ -58,3 +58,16 @@ export type PutBody<P extends keyof paths> = "put" extends keyof paths[P]
   : never;
 
 export type { paths, components, operations };
+/**
+ * A request body checked against its RPI 7.9 spec schema, at every depth, with RPI's
+ * serializer discriminators ($jsonTypeID / $jsonType) optional: the spec lists them on
+ * every message, but RPI needs them only on a polymorphic type (a tool that writes one
+ * sends its type id). Everything else — field names, types, required fields — is the spec's.
+ */
+type Discriminators = "$jsonTypeID" | "$jsonType";
+type WithOptionalDiscriminators<T> = T extends (infer U)[]
+  ? WithOptionalDiscriminators<U>[]
+  : T extends object
+    ? { [K in keyof T as K extends Discriminators ? never : K]: WithOptionalDiscriminators<T[K]> } & { $jsonTypeID?: string; $jsonType?: string }
+    : T;
+export type SpecBody<K extends keyof components["schemas"]> = WithOptionalDiscriminators<components["schemas"][K]>;

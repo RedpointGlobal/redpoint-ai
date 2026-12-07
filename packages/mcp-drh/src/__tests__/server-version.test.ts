@@ -1,5 +1,5 @@
 /**
- * The DRH MCP server reports its OWN version — version.json, the
+ * The DRH MCP server reports its OWN version — packages/mcp-drh/version.json, the
  * one source the binary zips, the image, the MCP serverInfo and /health all take it
  * from.
  */
@@ -14,7 +14,7 @@ import { BINARY_ENV_KEYS } from "../../scripts/binary-env";
 const fileVersion = (JSON.parse(readFileSync(join(import.meta.dir, "../../version.json"), "utf8")) as { version: string }).version;
 
 describe("the server's own version", () => {
-  it("MCP_DRH_VERSION is version.json (MAJOR.MINOR)", () => {
+  it("MCP_DRH_VERSION is packages/mcp-drh/version.json (MAJOR.MINOR)", () => {
     expect(MCP_DRH_VERSION).toBe(fileVersion);
     expect(MCP_DRH_VERSION).toMatch(/^\d+\.\d+$/);
   });

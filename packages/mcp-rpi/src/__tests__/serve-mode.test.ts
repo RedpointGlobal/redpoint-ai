@@ -104,7 +104,7 @@ describe("the spawned entry point (no NODE_ENV)", () => {
   const STARTED = /^Started (development )?server: http/m;
 
   const MODES = [
-    ["token mode (one listener, no hostname)", { AUTH_REQUIRED: "true" }],
+    ["token mode (one listener, no hostname)", { AUTH_REQUIRED: "true", RPI_PIN_CLIENT_ID: "false" }],
     // The proxy user (stand-in values) is what makes it env-credential mode; RPI is unset, so it boots degraded.
     ["env-credential mode (127.0.0.1 + [::1])", { AUTH_REQUIRED: "false", RPI_PROXY_ENABLED: "true", RPI_PROXY_USER: "svc", RPI_PROXY_PASS: "stand-in" }],
   ] as const;

@@ -80,3 +80,32 @@ describe("token mode requires the tenant pin", () => {
     expect(r.log).toContain("local only");
   }, 30_000);
 });
+
+describe("the per-call tenant scope (DRH_TENANT_SCOPE) — token mode only", () => {
+  it("per-call in token mode with the pin → boots, and says so", async () => {
+    const r = await boot({ AUTH_REQUIRED: "true", DRH_PIN_CLIENT_ID: "true", DRH_TENANT_SCOPE: "per-call" });
+    expect(r.exitCode).toBeNull();
+    expect(r.health).toBe(200);
+    expect(r.log).toContain("tenant scope: per-call");
+  }, 30_000);
+
+  it("per-call in env-credential mode (an account, no caller) → no effect: boots serving its one tenant, and says so", async () => {
+    const r = await boot({ AUTH_REQUIRED: "false", DRH_PROXY_USER: "svc", DRH_PROXY_PASS: "stand-in", DRH_TENANT_SCOPE: "per-call" });
+    expect(r.exitCode).toBeNull();
+    expect(r.health).toBe(200);
+    expect(r.log).toContain("per-call has no effect in env-credential mode");
+    expect(r.log).not.toContain("tenant scope: per-call —");
+  }, 30_000);
+
+  it("an unknown scope → refused at boot: exit 78", async () => {
+    const r = await boot({ AUTH_REQUIRED: "true", DRH_PIN_CLIENT_ID: "true", DRH_TENANT_SCOPE: "any" });
+    expect(r.exitCode).toBe(78);
+    expect(r.log).toContain('DRH_TENANT_SCOPE must be "pinned" or "per-call"');
+  }, 30_000);
+
+  it("unset → pinned (no per-call line)", async () => {
+    const r = await boot({ AUTH_REQUIRED: "true", DRH_PIN_CLIENT_ID: "true" });
+    expect(r.exitCode).toBeNull();
+    expect(r.log).not.toContain("tenant scope: per-call");
+  }, 30_000);
+});

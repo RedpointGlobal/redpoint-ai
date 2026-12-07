@@ -12,6 +12,7 @@ import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
 mock.module("../store/db.js", () => ({ db: {}, default: {} }));
 
 const { pickDefaultProvider } = await import("../store/seed.js");
+const { PINNED_MODEL_VERSION } = await import("../config/model-pin.js");
 
 const KEYS = [
   "AZURE_OPENAI_API_KEY",
@@ -43,26 +44,24 @@ describe("pickDefaultProvider — key-presence-adaptive seed (audit #6)", () => 
     }
   });
 
-  it("honours AZURE_OPENAI_DEPLOYMENT_ID for the deployment and model", () => {
-    // The variable ships in .env, in the bundle .env and in docker-compose, but
-    // nothing read it at runtime — an operator repointed it, restarted, and
-    // nothing changed because the model lived in the workspace row. With the
-    // settings UI gone the environment is the only way to choose a model.
+  it("honours AZURE_OPENAI_DEPLOYMENT_ID for the deployment; the model is the pinned, evaluated version", () => {
+    // The deployment is a deployment fact (read at every boot); the model is code —
+    // PINNED_MODEL_VERSION, which the deployment must run (the boot model check).
     process.env.AZURE_OPENAI_API_KEY = "k";
     process.env.AZURE_OPENAI_DEPLOYMENT_ID = "gpt-5-custom";
     const p = pickDefaultProvider();
     expect(p.type).toBe("azure-openai");
     expect(p.azureDeployment).toBe("gpt-5-custom");
-    expect(p.model).toBe("gpt-5-custom");
+    expect(p.model).toBe(PINNED_MODEL_VERSION);
   });
 
-  it("lets an explicit model override win over the deployment id", () => {
+  it("AZURE_OPENAI_MODEL no longer chooses the model (removed: the model is the pin)", () => {
     process.env.AZURE_OPENAI_API_KEY = "k";
     process.env.AZURE_OPENAI_DEPLOYMENT_ID = "my-deployment";
-    process.env.AZURE_OPENAI_MODEL = "gpt-4.1";
+    process.env.AZURE_OPENAI_MODEL = "some-other-model";
     const p = pickDefaultProvider();
     expect(p.azureDeployment).toBe("my-deployment");
-    expect(p.model).toBe("gpt-4.1");
+    expect(p.model).toBe(PINNED_MODEL_VERSION);
   });
 
   it("honours ANTHROPIC_MODEL and OPENAI_MODEL overrides", () => {
@@ -78,16 +77,16 @@ describe("pickDefaultProvider — key-presence-adaptive seed (audit #6)", () => 
   it("falls back to the shipped defaults when no override is set", () => {
     process.env.AZURE_OPENAI_API_KEY = "k";
     const p = pickDefaultProvider();
-    expect(p.model).toBe("gpt-4.1");
-    expect(p.azureDeployment).toBe("gpt-4.1");
+    expect(p.model).toBe(PINNED_MODEL_VERSION);
+    expect(p.azureDeployment).toBe("gpt-6-luna");
   });
 
   it("picks azure-openai when AZURE_OPENAI_API_KEY is set", () => {
     process.env.AZURE_OPENAI_API_KEY = "azk";
     expect(pickDefaultProvider()).toEqual({
       type: "azure-openai",
-      model: "gpt-4.1",
-      azureDeployment: "gpt-4.1",
+      model: PINNED_MODEL_VERSION,
+      azureDeployment: "gpt-6-luna",
     });
   });
 
@@ -117,8 +116,8 @@ describe("pickDefaultProvider — key-presence-adaptive seed (audit #6)", () => 
   it("falls back to azure-openai when no key is set (seed must not hard-fail)", () => {
     expect(pickDefaultProvider()).toEqual({
       type: "azure-openai",
-      model: "gpt-4.1",
-      azureDeployment: "gpt-4.1",
+      model: PINNED_MODEL_VERSION,
+      azureDeployment: "gpt-6-luna",
     });
   });
 });

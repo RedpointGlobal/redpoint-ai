@@ -12,7 +12,7 @@ function mockFetch(impl: () => Promise<Response> | Response) {
 }
 
 const SWAGGER = {
-  info: { version: "7.8.0.0" },
+  info: { version: "7.9.0.0" },
   paths: {
     "/api/v2/audiences": {},
     "/api/v2/interactions": {},
@@ -23,10 +23,10 @@ describe("fetchInstanceSpec — one fetch, two signals", () => {
   it("returns endpoints + version from a well-formed swagger", async () => {
     mockFetch(() => new Response(JSON.stringify(SWAGGER), { status: 200 }));
     const spec = await fetchInstanceSpec("https://rpi.example.com/");
-    expect(spec.version).toBe("7.8.0.0");
+    expect(spec.version).toBe("7.9.0.0");
     expect(spec.endpoints).not.toBeNull();
     expect(spec.endpoints!.size).toBe(2);
-    // end-to-end: the version drives a clean "match" against built-against 7.8
+    // end-to-end: the version drives a clean "match" against built-against 7.9
     expect(compareVersion(spec.version)).toBe("match");
   });
 
@@ -57,10 +57,10 @@ describe("fetchInstanceSpec — one fetch, two signals", () => {
   });
 
   it("endpoints null when paths empty, but version still read", async () => {
-    mockFetch(() => new Response(JSON.stringify({ info: { version: "7.9.0.0" }, paths: {} }), { status: 200 }));
+    mockFetch(() => new Response(JSON.stringify({ info: { version: "7.8.0.0" }, paths: {} }), { status: 200 }));
     const spec = await fetchInstanceSpec("https://rpi.example.com");
     expect(spec.endpoints).toBeNull();
-    expect(spec.version).toBe("7.9.0.0");
+    expect(spec.version).toBe("7.8.0.0");
     expect(compareVersion(spec.version)).toBe("mismatch");
   });
 });

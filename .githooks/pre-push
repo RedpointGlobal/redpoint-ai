@@ -1,0 +1,13 @@
+#!/bin/sh
+# The local vulnerability gate (scripts/pre-push-osv.ts): a push whose bun.lock has a
+# known vulnerability is blocked. Armed for THIS worktree by `bun install`
+# (git config --worktree core.hooksPath .githooks). Then the repository's own
+# pre-push hook, if any (the hooks every worktree of this repository shares), runs
+# with the same refs: arming this hook must not switch that one off.
+IN=$(cat)
+printf '%s\n' "$IN" | bun scripts/pre-push-osv.ts "$@" || exit 1
+COMMON="$(git rev-parse --git-common-dir)/hooks/pre-push"
+if [ -x "$COMMON" ]; then
+  printf '%s\n' "$IN" | "$COMMON" "$@" || exit 1
+fi
+exit 0

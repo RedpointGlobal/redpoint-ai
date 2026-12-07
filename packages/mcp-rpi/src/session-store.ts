@@ -1,5 +1,7 @@
 /**
  * An MCP server's session registry — ownership, idle expiry, caps.
+ * MIRROR of apps/server/src/orchestrator-mcp/session-store.ts, the orchestrator's copy on the orchestrator line — keep in
+ * sync (its sync test reads this file at the pinned commit).
  *
  * A session belongs to the caller that created it: its owner key is a SHA-256 of
  * the caller's token. Any other caller, an unknown id, or a session idle past the

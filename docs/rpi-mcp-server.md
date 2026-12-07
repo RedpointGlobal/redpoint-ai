@@ -2,20 +2,22 @@
 
 A self-contained executable that exposes the Redpoint Interaction (RPI) Integration API as Model Context Protocol tools. The fast path for **agent developers** who already have an MCP client — Claude Desktop, Cursor, langchain, an in-house agent, anything that speaks MCP — and just need a working RPI tool surface to point it at.
 
-Source lives in `packages/mcp-rpi`. It lists 197 tools (`tools/list`; the count is pinned in `packages/mcp-rpi/src/tool-surface.ts`): 44 of its 49 hand-written tools across 8 domains (5 writes are gated) plus 153 read tools generated from the RPI OpenAPI spec. Ships as a per-platform binary + click-to-run launcher.
+Source lives in `packages/mcp-rpi`. It lists 198 tools (`tools/list`; the count is pinned in `packages/mcp-rpi/src/tool-surface.ts`): 45 of its 72 hand-written tools (69 across 8 domains, plus 3 seed/snapshot writes; 27 writes are off; `RPI_WRITE_TOOLS_ENABLED=true` adds the 19 authoring ones) plus 153 read tools generated from the RPI OpenAPI spec. Ships as a per-platform binary + click-to-run launcher.
 
 ## Tool Domains
 
-| Domain | Tools | Description |
-|--------|-------|-------------|
-| **admin** | 3 | System health, cluster API error log, audit history |
-| **audiences** | 13 | List/get/metadata, audience definitions, test-workflow lifecycle + results |
-| **auth** | 1 | Verify RPI connection |
-| **clients** | 3 | List and look up clients (tenant/cluster discovery) |
-| **file-system** | 1 | Resolve a file's name/path by GUID (`get_file_info_by_id`) |
-| **folders** | 2 | List and create folders |
-| **interactions** | 16 | List/get, activity tree, triggers, workflow run + instance control, next-firing times |
-| **selection-rules** | 8 | List/get (Basic + Standard subtypes), count/waterfall/SQL-count runs, document definitions |
+| Domain | Description |
+|--------|-------------|
+| **admin** | System health, cluster API error log, audit history |
+| **audiences** | List/get/metadata, audience definitions, test-workflow status + results |
+| **auth** | Verify RPI connection |
+| **clients** | List and look up clients (tenant/cluster discovery) |
+| **file-system** | Resolve a file's name/path by GUID (`get_file_info_by_id`) |
+| **folders** | List folders |
+| **interactions** | List/get, activity tree, triggers, workflow run status + history, next-firing times |
+| **selection-rules** | List/get (Basic + Standard subtypes), count/waterfall/SQL-count runs, document definitions |
+
+The per-category tool counts are live: `estimatedToolCount` in the `initialize` capability ([Tool Filtering](#tool-filtering)).
 
 ## Configuration
 
@@ -44,7 +46,8 @@ AUTH_REQUIRED=false          # Set to "true" in production
 | `RPI_INTEGRATION_API_URL` | Yes | Root URL of the RPI Integration API |
 | `RPI_OAUTH_CLIENT_ID` | Yes | OAuth2 client ID for the `/connect/token` password grant |
 | `RPI_OAUTH_CLIENT_SECRET` | Yes | OAuth2 client secret |
-| `RPI_DEFAULT_CLIENT_ID` | Yes | Default value for the `X-ClientID` header (RPI tenant/workspace ID). Used by the MCP server when a tool call omits an explicit `clientId`. |
+| `RPI_DEFAULT_CLIENT_ID` | No (Yes with `RPI_PIN_CLIENT_ID=true`) | Default value for the `X-ClientID` header (RPI tenant/workspace ID). Used by the MCP server when a tool call omits an explicit `clientId`. |
+| `RPI_PIN_CLIENT_ID` | In token mode | `true` = one tenant (`RPI_DEFAULT_CLIENT_ID`); `false` = callers pick their tenant per call. With `AUTH_REQUIRED` not `false` and this unset, the server refuses to start (exit 78). |
 | `RPI_PROXY_USER` | No | Native RPI service account username (enables proxy user) |
 | `RPI_PROXY_PASS` | No | Native RPI service account password (enables proxy user) |
 | `RPI_PROXY_ENABLED` | No | `false` force-disables the proxy user (creds ignored). Unset → enabled iff both user and pass are set. |
@@ -60,7 +63,7 @@ The MCP server compiles into a single self-contained binary per platform via Bun
 ### Prerequisites for the build machine
 
 - Git
-- [Bun](https://bun.sh) 1.4.4 or later. A compiled binary carries the CA bundle of the Bun that built it, and Bun before 1.4.4 still trusts emSign ECC Root CA - G3, a root distrusted after its signing key was compromised. The images build with a digest-pinned Bun at or above 1.4.4 (`scripts/__tests__/pinned-bun.test.ts`); a binary built on your machine uses your Bun.
+- [Bun](https://bun.sh) 1.3.0 or later. A compiled binary carries the CA bundle of the Bun that built it, and Bun before 1.4.4 still trusts emSign ECC Root CA - G3, a root distrusted after its signing key was compromised.
 
 ### Build
 
@@ -94,21 +97,14 @@ dist/
   │   ├── Start MCP Server (Linux).sh                   (chmod 755)
   │   ├── README.txt
   │   ├── _rp-ai_quick-start_mcp-server.txt
-  │   ├── .env.example
-  │   └── .env                                          (real values — see below)
+  │   └── .env.example
   └── rp-rpi-mcp-windows-x64/
       ├── rp-rpi-mcp-windows.exe                        (~112 MB, Windows x64)
       ├── Start MCP Server (Windows).bat
       ├── README.txt
       ├── _rp-ai_quick-start_mcp-server.txt
-      ├── .env.example
-      └── .env
+      └── .env.example
 ```
-
-The shipped `.env` is **derived, not copied**: real values are overlaid onto the key list in
-`.env.example`, so an undocumented dev-only secret cannot ride along. These binaries go to internal
-reps rather than a public registry, so they extract and run with nothing to configure — the same
-posture as the web bundle. Treat an extracted folder as sensitive.
 
 After `bun run release:zip`, the bundle subdirs are removed and `dist/` holds only the release
 artifacts. Entries sit at the **zip root**, so Windows "Extract All" yields one folder rather than a
@@ -133,7 +129,7 @@ The build artifacts follow ONE convention across both MCP servers — `{service}
 - **Bundle zip:** `_rp-{service}_mcp-server_{os}-x64_{version}.zip` — note the zip **switches hyphens→underscores, adds a leading `_`, uses `mcp-server`** (not `mcp`), and carries `{version}`. (Produced by `bun run release:zip`.)
 - **In-folder templates:** `.env.example`, `README.txt`, `Start MCP Server ({OS}).sh` / `.bat`, `_rp-ai_quick-start_mcp-server.txt`.
 
-`{version}` is the **current app version** from `packages/shared/version.json` — numeric, no `v` prefix (e.g. `7.135`). It is embedded in the **zip** name so a **deployed version is identifiable from the artifact name on any platform**: a rep reads their version straight off the filename and support can always pin what someone is running. This is a traceability requirement, not cosmetic — keep it present and consistent across linux/windows.
+`{version}` is the **current app version** from `packages/shared/version.json` — numeric, no `v` prefix (e.g. `7.196`). It is embedded in the **zip** name so a **deployed version is identifiable from the artifact name on any platform**: a user reads their version straight off the filename and support can always pin what someone is running. This is a traceability requirement, not cosmetic — keep it present and consistent across linux/windows.
 
 The full-stack **docker-container bundle** (produced by `bun run build:bundle`) follows the same `{version}` rule:
 
@@ -144,11 +140,11 @@ Same `{version}` (app version, numeric, no `v`). `build:bundle` prunes older `rp
 
 ### Run the result
 
-1. Copy `dist/<platform>/.env.example` to `dist/<platform>/.env` and fill in the [environment variables](#environment-variables) above.
+1. In the extracted zip folder, copy `.env.example` to `.env` and fill in the [environment variables](#environment-variables) above.
 2. Launch the OS-named launcher (each platform's bundle ships its own):
    - **Windows**: double-click `Start MCP Server (Windows).bat`. The launcher prints a banner, runs the binary, and stays open after exit so you can read any error.
    - **Linux**: `./Start\ MCP\ Server\ \(Linux\).sh` (or just `./rp-rpi-mcp-linux` directly).
-3. Verify: `curl http://localhost:3002/health` → `{"status":"ok","server":"rpi-mcp-server","transport":"http"}`
+3. Verify: `curl http://localhost:3002/health` → `{"status":"ok","server":"rpi-mcp-server",...}`
 
 ### Distributing the bundle
 
@@ -164,9 +160,6 @@ three top-sort together in a shared folder, `_`-separated segments, and one dott
 `packages/shared/version.json`. The **binary inside keeps a stable name** — the launchers and both
 Dockerfiles reference it, and an MCP client config pointing at the binary path would otherwise break
 on every version bump.
-
-Recipient extracts and double-clicks the OS-named launcher. Nothing to configure: the shipped `.env`
-already carries working credentials. To point at another instance they edit `.env` and relaunch.
 
 Build-host requirements: pure-JS via `adm-zip`, so any host with Bun (Linux, macOS, Windows, WSL) produces identical output. No `zip` (bash) or `Compress-Archive` (PowerShell) dependency.
 
@@ -273,7 +266,7 @@ state.refreshToken = undefined;
 - **401 on `/mcp`** → token expired or invalid. Refresh, or re-login if refresh fails.
 - **401 from a tool result body** → the user lacks permission for that operation in RPI; the auth itself is fine.
 - **"Proxy user is not configured"** → no inbound token *and* the proxy user is disabled. Either start sending a user token or set `RPI_PROXY_ENABLED=true` with valid creds.
-- **Dev mode (`AUTH_REQUIRED=false`)** → inbound tokens are accepted but not validated, and any token (or none) is forwarded as-is. Useful for local development; do not deploy this way.
+- **Dev mode (`AUTH_REQUIRED=false`)** → inbound tokens are ignored; every call runs as the proxy user. Useful for local development; do not deploy this way.
 
 ### Inbound: Token Validation on /mcp
 
@@ -311,11 +304,11 @@ The value is resolved per tool call:
 
 Every RPI-backed tool exposes an optional `clientId` input in its `inputSchema`. The description says it's normally injected by the agent; standalone clients (Claude Desktop, curl) can rely on the server default.
 
-**RedpointAI agent integration:** `apps/server/src/mcp/client.ts` holds a `currentClientId` seeded from `RPI_DEFAULT_CLIENT_ID` at startup. The per-tool `execute` wrapper injects `{ clientId: currentClientId }` into every call, overriding anything the LLM may have set. A setter (`setCurrentClientId`) is exposed for a future user-facing client switcher.
+**RedpointAI agent integration:** the per-tool `execute` wrapper in `apps/server/src/mcp/client.ts` injects the request's active tenant as `clientId` into every RPI call, overriding anything the LLM may have set. The tenant is resolved at call time (a `set_active_tenant` switch applies to the turn's later calls) and falls back to `RPI_DEFAULT_CLIENT_ID`.
 
 ## Tool Filtering
 
-The server supports narrowing the response to `tools/list` via two optional params. Useful for external MCP clients (Claude Desktop, Cursor, direct SDK) and for RedpointAI workspaces that don't use skills — without filtering, a client gets all 197 tools on every request.
+The server supports narrowing the response to `tools/list` via two optional params. Useful for external MCP clients (Claude Desktop, Cursor, direct SDK) and for RedpointAI workspaces that don't use skills — without filtering, a client gets all 198 tools on every request.
 
 ### Wire format
 
@@ -337,7 +330,7 @@ The server supports narrowing the response to `tools/list` via two optional para
 
 ### Available categories
 
-`admin`, `audiences`, `auth`, `clients`, `file-system`, `folders`, `interactions`, `selection-rules`.
+`audiences`, `admin`, `auth`, `clients`, `file-system`, `folders`, `interactions`, `selection-rules`, `configuration`, `files`, `cluster`, `data-connectors`, `workflows`, `operations`, `data-import`, `content-preview`, `jobs`, `smart-assets` (`packages/mcp-rpi/src/tool-categories.ts`).
 
 ### Capability advertisement
 
@@ -348,8 +341,13 @@ On `initialize`, the server advertises:
   "capabilities": {
     "tools": {
       "listChanged": true,
-      "supportsFiltering": true,
-      "categories": ["admin", "audiences", "auth", "clients", "file-system", "folders", "interactions", "selection-rules"]
+      "listTools": {
+        "supportsFiltering": true,
+        "availableCategories": [
+          { "name": "audiences", "description": "…", "estimatedToolCount": … }
+        ],
+        "filterParameter": { "name": "category", "description": "…", "examples": […] }
+      }
     }
   }
 }
@@ -385,7 +383,7 @@ Every tool that returns RPI data accepts an optional `verbose` boolean in its `i
 }
 ```
 
-The `verbose` flag flows through `RPIApiClient.get/post/put` into the shared `filterResponse()` helper in `packages/mcp-rpi/src/client/response-filter.ts`. Currently wired through every tool in the `admin` category as the pilot; additional domains can opt in by threading `verbose` through their input schema and passing it as the final argument to the API client call.
+The `verbose` flag flows through `RPIApiClient.get/post/put` into the shared `filterResponse()` helper in `packages/mcp-rpi/src/client/response-filter.ts`.
 
 ## OpenAPI Type Generation
 
@@ -420,12 +418,14 @@ This produces `packages/mcp-rpi/src/client/rpi-api.generated.ts` containing ~907
 | Condition | Result |
 |-----------|--------|
 | `RPI_OPENAPI_SPEC` is set | Generates types from the specified source |
-| `RPI_OPENAPI_SPEC` is unset, generated file exists | Skips with a warning (dev work continues) |
-| `RPI_OPENAPI_SPEC` is unset, no generated file | Errors with setup instructions |
+| `RPI_OPENAPI_SPEC` is unset, `RPI_INTEGRATION_API_URL` is set | Generates types from `{RPI_INTEGRATION_API_URL}/swagger/v1/swagger.json` |
+| Both unset, generated file exists | Skips with a warning (dev work continues) |
+| Both unset, no generated file | Errors with setup instructions |
 
 ### Checking for Staleness (pre-PR)
 
 ```bash
+# From within packages/mcp-rpi/
 bun run generate:types:check
 ```
 
@@ -446,13 +446,12 @@ Tool paths (e.g. `/audiences`) are simplified aliases that don't match the full 
 
 ### Important Notes
 
-- The generated file is **gitignored** — each developer must generate it locally after cloning
 - The `RPIApiClient` methods default to `unknown` return types — tools must provide an explicit type parameter
 - Helper types (`GetResponse`, `PostResponse`, `PostBody`, etc.) are available in `rpi-types.ts` for endpoints where paths align with the spec
 
 ## Transports
 
-The server supports two transports simultaneously:
+The server supports two transports (separate entrypoints):
 
 ### stdio (for Claude Desktop / local clients)
 
@@ -511,7 +510,7 @@ When combined with skills, MCP tools are filtered per-skill via `mcpToolFilter` 
 
 ## Docker
 
-The MCP server runs as a separate container in docker-compose:
+To run the MCP server's container on its own (the repository's `docker-compose.yml` runs it inside the app, unpublished):
 
 ```yaml
 mcp-rpi:
@@ -526,6 +525,7 @@ mcp-rpi:
     - RPI_OAUTH_CLIENT_ID=${RPI_OAUTH_CLIENT_ID}
     - RPI_OAUTH_CLIENT_SECRET=${RPI_OAUTH_CLIENT_SECRET}
     - RPI_DEFAULT_CLIENT_ID=${RPI_DEFAULT_CLIENT_ID}
+    - RPI_PIN_CLIENT_ID=${RPI_PIN_CLIENT_ID:-false}
     - RPI_PROXY_USER=${RPI_PROXY_USER:-}
     - RPI_PROXY_PASS=${RPI_PROXY_PASS:-}
     - RPI_PROXY_ENABLED=${RPI_PROXY_ENABLED:-}

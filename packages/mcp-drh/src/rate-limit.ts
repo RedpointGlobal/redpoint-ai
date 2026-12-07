@@ -1,7 +1,8 @@
 /**
  * Rate limiting for the DRH MCP server. mcp-drh applies the per-peer flood ceiling
  * in every mode and, in token mode, the per-user budget (http.ts); the token check's
- * failure budget lives in ./validation-guard.ts. Safe behind
+ * failure budget lives in ./validation-guard.ts. Kept whole so the shape matches
+ * mcp-rpi's copy (the two binaries share no code). Safe behind
  * a proxy by construction: a client address may be SHARED (an ingress, docker port
  * publishing, a corporate NAT), so nothing keyed on the address may ever block a
  * caller who presents a valid token. Three fixed-window budgets:
